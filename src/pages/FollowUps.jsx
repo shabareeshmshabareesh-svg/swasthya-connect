@@ -13,10 +13,13 @@ import {
   Home,
   Calendar,
   AlertTriangle,
+  Mic,
+  FileEdit,
 } from 'lucide-react'
 import Modal from '../components/Modal.jsx'
 import StatCard from '../components/StatCard.jsx'
 import FollowUpForm from '../components/FollowUpForm.jsx'
+import ConversationalVoiceEntry from '../components/ConversationalVoiceEntry.jsx'
 import {
   listFollowUps,
   saveFollowUp,
@@ -29,6 +32,23 @@ import { listPatients } from '../db/patients.js'
 import { listHouseholds } from '../db/households.js'
 import { listVisits } from '../db/visits.js'
 import { useLocale } from '../context/LocaleContext.jsx'
+import { getHouseholdVoiceText } from '../i18n/householdVoiceTranslations.js'
+import { getEntityVoiceText } from '../i18n/entityVoiceTranslations.js'
+import {
+  parseFollowUpSpeech,
+  parseFollowUpSingleField,
+  getMissingFollowUpFields,
+} from '../services/entityVoiceParsers.js'
+
+const EMPTY_FOLLOWUP_DRAFT = {
+  patientId: '',
+  householdId: '',
+  visitId: '',
+  scheduledDate: '',
+  reason: '',
+  notes: '',
+  status: '',
+}
 
 const STATUS_BADGE = {
   Pending: 'bg-accent-50 text-accent-600',
@@ -38,7 +58,8 @@ const STATUS_BADGE = {
 }
 
 export default function FollowUps() {
-  const { t } = useLocale()
+  const { locale, t } = useLocale()
+  const lang = locale.language || 'en'
   const [followUps, setFollowUps] = useState([])
   const [patients, setPatients] = useState([])
   const [households, setHouseholds] = useState([])
@@ -49,6 +70,8 @@ export default function FollowUps() {
   const [query, setQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState('All')
   const [editing, setEditing] = useState(null)
+  const [modalMode, setModalMode] = useState('voice')
+  const [voiceDraft, setVoiceDraft] = useState(EMPTY_FOLLOWUP_DRAFT)
   const [confirmDelete, setConfirmDelete] = useState(null)
 
   const load = useCallback(async () => {
@@ -121,6 +144,12 @@ export default function FollowUps() {
     })
   }, [followUps, query, statusFilter, patientMap, householdMap])
 
+  const openNew = (mode = 'voice') => {
+    setVoiceDraft(EMPTY_FOLLOWUP_DRAFT)
+    setModalMode(mode)
+    setEditing({})
+  }
+
   const handleSave = async (data) => {
     try {
       const isEdit = Boolean(data.id)
@@ -161,14 +190,23 @@ export default function FollowUps() {
           <h1 className="text-2xl font-bold text-slate-900">{t('followups.title')}</h1>
           <p className="text-sm text-slate-500">{t('common.savedCount', { count: followUps.length })}</p>
         </div>
-        <button
-          className="btn-primary disabled:cursor-not-allowed disabled:opacity-50"
-          onClick={() => setEditing({})}
-          disabled={patients.length === 0}
-          title={patients.length === 0 ? 'Register a patient first before scheduling a follow-up' : undefined}
-        >
-          <Plus size={18} aria-hidden /> {t('followups.schedule')}
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <button
+            className="inline-flex items-center justify-center gap-2 rounded-xl border border-brand-200 bg-brand-50 px-4 py-2.5 text-sm font-semibold text-brand-800 transition hover:bg-brand-100 disabled:cursor-not-allowed disabled:opacity-50"
+            onClick={() => openNew('voice')}
+            disabled={patients.length === 0}
+          >
+            <Mic size={18} aria-hidden /> {getHouseholdVoiceText(lang, 'voiceMode')}
+          </button>
+          <button
+            className="btn-primary disabled:cursor-not-allowed disabled:opacity-50"
+            onClick={() => openNew('manual')}
+            disabled={patients.length === 0}
+            title={patients.length === 0 ? 'Register a patient first before scheduling a follow-up' : undefined}
+          >
+            <Plus size={18} aria-hidden /> {t('followups.schedule')}
+          </button>
+        </div>
       </div>
 
       {notice && (
@@ -385,15 +423,142 @@ export default function FollowUps() {
 
       {editing && (
         <Modal title={editing.id ? t('followups.edit') : t('followups.schedule')} onClose={() => setEditing(null)}>
-          <FollowUpForm
-            initial={editing}
-            patients={patients}
-            households={households}
-            visits={visits}
-            existingFollowUps={followUps}
-            onSave={handleSave}
-            onCancel={() => setEditing(null)}
-          />
+          {!editing.id && (
+            <div className="mb-4 grid grid-cols-2 gap-1.5 rounded-xl bg-slate-100 p-1" role="tablist" aria-label="Registration mode">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={modalMode === 'voice'}
+                onClick={() => setModalMode('voice')}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition ${
+                  modalMode === 'voice' ? 'bg-white text-brand-800 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Mic size={14} aria-hidden />
+                <span>{getHouseholdVoiceText(lang, 'voiceMode')}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={modalMode === 'manual'}
+                onClick={() => setModalMode('manual')}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition ${
+                  modalMode === 'manual' ? 'bg-white text-brand-800 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <FileEdit size={14} aria-hidden />
+                <span>{getHouseholdVoiceText(lang, 'manualMode')}</span>
+              </button>
+            </div>
+          )}
+
+          {!editing.id && modalMode === 'voice' ? (
+            <ConversationalVoiceEntry
+              form={voiceDraft}
+              setForm={setVoiceDraft}
+              requiredFields={[
+                { key: 'patientId', label: t('followups.form.patient') },
+                { key: 'scheduledDate', label: t('followups.form.scheduledDate') },
+                { key: 'reason', label: t('followups.form.reason') },
+                { key: 'status', label: t('followups.form.status') },
+              ]}
+              getMissingFields={getMissingFollowUpFields}
+              getQuestion={(field, hasCaptured) =>
+                getEntityVoiceText(lang, hasCaptured || field !== 'patientId' ? `followup_ask_${field}` : 'followup_initialPrompt')
+              }
+              getReadback={(f) =>
+                getEntityVoiceText(lang, 'followup_readback', {
+                  patientName: patientMap.get(f.patientId)?.fullName || '',
+                  scheduledDate: f.scheduledDate,
+                  reason: f.reason,
+                  status: f.status,
+                })
+              }
+              parseTranscript={(raw, currentField) => {
+                const multi = parseFollowUpSpeech(raw, patients)
+                let updates = { ...multi }
+                if (currentField && !updates[currentField]) {
+                  updates = { ...updates, ...parseFollowUpSingleField(currentField, raw, patients) }
+                }
+                return { updates }
+              }}
+              renderFieldHelper={(field, f, setF) =>
+                field === 'patientId' ? (
+                  <select
+                    className="input"
+                    value={f.patientId}
+                    onChange={(e) => {
+                      const p = patientMap.get(e.target.value)
+                      setF({ ...f, patientId: e.target.value, householdId: p?.householdId || '' })
+                    }}
+                    aria-label={t('followups.form.patient')}
+                  >
+                    <option value="">Select a patient…</option>
+                    {patients.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.fullName} ({p.age} yrs, {p.gender})
+                      </option>
+                    ))}
+                  </select>
+                ) : field === 'scheduledDate' ? (
+                  <input
+                    type="date"
+                    className="input"
+                    value={f.scheduledDate}
+                    onChange={(e) => setF({ ...f, scheduledDate: e.target.value })}
+                    aria-label={t('followups.form.scheduledDate')}
+                  />
+                ) : null
+              }
+              renderSummary={(f) => (
+                <dl className="grid gap-2 sm:grid-cols-2">
+                  <div>
+                    <dt className="text-xs text-slate-500">{t('followups.form.patient')}</dt>
+                    <dd className="font-semibold text-slate-900">{patientMap.get(f.patientId)?.fullName || '—'}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs text-slate-500">{t('followups.form.scheduledDate')}</dt>
+                    <dd className="font-semibold text-slate-900">{f.scheduledDate}</dd>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <dt className="text-xs text-slate-500">{t('followups.form.reason')}</dt>
+                    <dd className="font-semibold text-slate-900">{f.reason}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs text-slate-500">{t('followups.form.status')}</dt>
+                    <dd className="font-semibold text-slate-900">{f.status}</dd>
+                  </div>
+                </dl>
+              )}
+              onConfirmSave={(f) =>
+                handleSave({
+                  ...f,
+                  reason: f.reason.trim(),
+                  notes: (f.notes || '').trim(),
+                })
+              }
+              onEditManually={() => setModalMode('manual')}
+              onCancel={() => setEditing(null)}
+            />
+          ) : (
+            <FollowUpForm
+              initial={
+                editing.id
+                  ? editing
+                  : {
+                      ...voiceDraft,
+                      scheduledDate: voiceDraft.scheduledDate || getTodayDate(),
+                      status: voiceDraft.status || 'Pending',
+                    }
+              }
+              patients={patients}
+              households={households}
+              visits={visits}
+              existingFollowUps={followUps}
+              onSave={handleSave}
+              onCancel={() => setEditing(null)}
+            />
+          )}
         </Modal>
       )}
 

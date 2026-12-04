@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { Home, Users, ClipboardList, CalendarClock, CloudOff, Clock } from 'lucide-react'
 import StatCard from '../components/StatCard.jsx'
 import ConnectionStatus from '../components/ConnectionStatus.jsx'
+import SyncStatusBadge from '../components/SyncStatusBadge.jsx'
 import { useAuth } from '../context/AuthContext.jsx'
 import { useLocale } from '../context/LocaleContext.jsx'
 import { countHouseholds, listHouseholds } from '../db/households.js'
@@ -69,11 +70,9 @@ export default function AshaDashboard() {
           <h1 className="text-2xl font-bold">{t('dashboard.welcome', { name: user.name })}</h1>
           <p className="mt-1 text-sm text-brand-100">{t('dashboard.visitsPlanned', { count: ashaStats.todaysVisits })}</p>
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <ConnectionStatus />
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-xs font-semibold">
-            <CloudOff size={14} aria-hidden /> {t('common.syncNotSetUp')}
-          </span>
+          <SyncStatusBadge />
         </div>
       </section>
 

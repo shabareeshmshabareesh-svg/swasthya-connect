@@ -1,4 +1,5 @@
-import { getAll, getById, count, put, remove, bulkPut } from './index.js'
+import { getAll, getById, count, put, bulkPut } from './index.js'
+import { buildSyncMetadata, deleteWithOutbox, enqueueOutbox } from './syncOutbox.js'
 
 const STORE = 'visits'
 
@@ -41,18 +42,20 @@ export async function saveVisit(data) {
     throw new Error('Visit must be linked to an existing patient and household.')
   }
   const now = new Date().toISOString()
+  const existing = data.id ? await getById(STORE, data.id) : null
   const record = {
     ...data,
     id: data.id || crypto.randomUUID(),
-    createdAt: data.createdAt || now,
+    createdAt: data.createdAt || existing?.createdAt || now,
     updatedAt: now,
-    pendingSync: true,
+    ...buildSyncMetadata(existing, data),
   }
   await put(STORE, record)
+  await enqueueOutbox({ entityType: 'visits', localId: record.id, operation: 'upsert' })
   return record
 }
 
-export const deleteVisit = (id) => remove(STORE, id)
+export const deleteVisit = (id) => deleteWithOutbox(STORE, 'visits', id)
 
 // SYNTHETIC demo records, only added when the user clicks "Load sample visits".
 // Every sample visit is linked to an existing patientId and its householdId.

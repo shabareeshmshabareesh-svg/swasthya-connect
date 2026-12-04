@@ -1,65 +1,145 @@
 import { useState } from 'react'
-import { Navigate, useNavigate } from 'react-router-dom'
-import { HeartPulse, Mail, Lock } from 'lucide-react'
+import { useNavigate } from 'react-router-dom'
+import { HeartPulse, ShieldCheck, AlertTriangle, Loader2, WifiOff } from 'lucide-react'
 import { useAuth, ROLES } from '../context/AuthContext.jsx'
 import { useLocale } from '../context/LocaleContext.jsx'
 
 export default function Login() {
-  const { user, login } = useAuth()
+  const { login, loginDemo, authError, isSupabaseConfigured } = useAuth()
   const { t } = useLocale()
   const navigate = useNavigate()
-  const [form, setForm] = useState({ email: '', password: '', role: 'asha' })
-  const set = (k) => (e) => setForm({ ...form, [k]: e.target.value })
+  const [role, setRole] = useState('asha')
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+  const [localError, setLocalError] = useState('')
 
-  if (user) return <Navigate to="/dashboard" replace />
-
-  const submit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault()
-    login(form)
-    navigate('/dashboard')
+    setLocalError('')
+
+    if (isSupabaseConfigured && (!email.trim() || !password)) {
+      setLocalError('Enter your registered email and password, or use Local Demo Mode below.')
+      return
+    }
+
+    setSubmitting(true)
+    try {
+      await login({
+        email: email.trim() || `${role}@swasthya.local`,
+        password,
+        role,
+      })
+      navigate('/dashboard', { replace: true })
+    } catch (err) {
+      setLocalError(err?.message || 'Unable to sign in.')
+    } finally {
+      setSubmitting(false)
+    }
   }
 
-  return (
-    <div className="grid min-h-screen lg:grid-cols-2">
-      <section className="hidden flex-col justify-between bg-brand-900 p-12 text-white lg:flex">
-        <div className="flex items-center gap-2.5 text-xl font-bold">
-          <span className="grid h-10 w-10 place-items-center rounded-xl bg-accent-500"><HeartPulse size={22} aria-hidden /></span>
-          Swasthya Connect
-        </div>
-        <div>
-          <h1 className="max-w-md text-4xl font-bold leading-tight">Household visits and records, even without a signal.</h1>
-          <p className="mt-4 max-w-md text-brand-100">A digital assistant for ASHA workers, ANMs, community health officers and supervisors.</p>
-        </div>
-        <p className="text-sm text-brand-100/70">Built for frontline health workers</p>
-      </section>
+  const handleDemoLogin = () => {
+    setLocalError('')
+    loginDemo({
+      email: email.trim() || `${role}.demo@swasthya.local`,
+      role,
+    })
+    navigate('/dashboard', { replace: true })
+  }
 
-      <section className="grid place-items-center p-6">
-        <form onSubmit={submit} className="card w-full max-w-md space-y-5 p-8">
-          <div>
-            <h2 className="text-2xl font-bold text-slate-900">{t('login.signIn')}</h2>
-            <p className="mt-1 text-sm text-slate-500">{t('login.subtitle')}</p>
+  const errorText = localError || authError
+
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-brand-50 via-white to-slate-100 p-4">
+      <div className="card w-full max-w-md p-8">
+        <div className="mb-6 flex items-center gap-3">
+          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-brand-700 text-white">
+            <HeartPulse size={26} aria-hidden />
           </div>
-          <label className="block text-sm font-medium">{t('login.role')}
-            <select className="input mt-1.5" value={form.role} onChange={set('role')}>
-              {ROLES.map((r) => <option key={r.id} value={r.id}>{r.label}</option>)}
+          <div>
+            <h1 className="text-xl font-bold text-slate-900">{t('appName')}</h1>
+            <p className="text-xs text-slate-500">{t('tagline')}</p>
+          </div>
+        </div>
+
+        <h2 className="mb-1 text-lg font-semibold text-slate-900">{t('login.title')}</h2>
+        <p className="mb-5 text-sm text-slate-500">{t('login.subtitle')}</p>
+
+        {errorText && (
+          <div role="alert" className="mb-4 flex items-start gap-2 rounded-xl bg-red-50 px-3.5 py-2.5 text-xs text-red-700">
+            <AlertTriangle size={15} className="mt-0.5 shrink-0" aria-hidden />
+            <span>{errorText}</span>
+          </div>
+        )}
+
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <div>
+            <label className="mb-1.5 block text-sm font-medium text-slate-700">{t('login.role')}</label>
+            <select className="input" value={role} onChange={(e) => setRole(e.target.value)}>
+              {Object.values(ROLES).map((r) => (
+                <option key={r.id} value={r.id}>{r.label}</option>
+              ))}
             </select>
-          </label>
-          <label className="block text-sm font-medium">{t('login.email')}
-            <div className="relative mt-1.5">
-              <Mail size={16} className="absolute left-3 top-3 text-slate-400" aria-hidden />
-              <input required type="email" className="input pl-9" placeholder="name@example.org" value={form.email} onChange={set('email')} />
-            </div>
-          </label>
-          <label className="block text-sm font-medium">{t('login.password')}
-            <div className="relative mt-1.5">
-              <Lock size={16} className="absolute left-3 top-3 text-slate-400" aria-hidden />
-              <input required type="password" minLength={4} className="input pl-9" placeholder="Enter password" value={form.password} onChange={set('password')} />
-            </div>
-          </label>
-          <button type="submit" className="btn-primary w-full">{t('login.submit')}</button>
-          <p className="rounded-xl bg-accent-50 px-3 py-2 text-xs text-accent-600">Demo mode: any email and password works until Supabase sign-in is added.</p>
+            {isSupabaseConfigured && (
+              <p className="mt-1 text-[11px] text-slate-500">
+                Cloud sign-in uses your assigned role from your Supabase profile; role selector applies to Local Demo Mode.
+              </p>
+            )}
+          </div>
+
+          <div>
+            <label className="mb-1.5 block text-sm font-medium text-slate-700">{t('login.email')}</label>
+            <input
+              type="email"
+              className="input"
+              placeholder="asha.worker@example.org"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+            />
+          </div>
+
+          <div>
+            <label className="mb-1.5 block text-sm font-medium text-slate-700">{t('login.password')}</label>
+            <input
+              type="password"
+              className="input"
+              placeholder="••••••••"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
+          </div>
+
+          <button
+            type="submit"
+            disabled={submitting}
+            className="btn-primary w-full disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            {submitting ? <Loader2 size={16} className="animate-spin" aria-hidden /> : null}
+            <span>{isSupabaseConfigured ? 'Sign In with Supabase' : t('login.signIn')}</span>
+          </button>
         </form>
-      </section>
+
+        {isSupabaseConfigured && (
+          <div className="mt-4 border-t border-slate-100 pt-4">
+            <button
+              type="button"
+              onClick={handleDemoLogin}
+              className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
+            >
+              <WifiOff size={15} aria-hidden />
+              <span>Continue in Local Demo Mode (Offline)</span>
+            </button>
+            <p className="mt-2 text-center text-[11px] text-slate-500">
+              Local Demo Mode stores records on this device only. Cloud sync requires Supabase sign-in.
+            </p>
+          </div>
+        )}
+
+        <p className="mt-5 flex items-center justify-center gap-1.5 text-xs text-slate-500">
+          <ShieldCheck size={14} className="text-brand-700" aria-hidden />
+          {t('login.offlineReady')}
+        </p>
+      </div>
     </div>
   )
 }

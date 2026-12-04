@@ -1,4 +1,5 @@
-import { getAll, getById, count, put, remove, bulkPut } from './index.js'
+import { getAll, getById, count, put, bulkPut } from './index.js'
+import { buildSyncMetadata, deleteWithOutbox, enqueueOutbox } from './syncOutbox.js'
 
 const STORE = 'followups'
 
@@ -70,6 +71,7 @@ export async function saveFollowUp(data) {
   }
   const now = new Date().toISOString()
   const today = getTodayDate()
+  const existing = data.id ? await getById(STORE, data.id) : null
   const isCompleted = data.status === 'Completed'
   const record = {
     ...data,
@@ -77,15 +79,16 @@ export async function saveFollowUp(data) {
     visitId: data.visitId || '',
     notes: data.notes || '',
     completedDate: isCompleted ? data.completedDate || today : '',
-    createdAt: data.createdAt || now,
+    createdAt: data.createdAt || existing?.createdAt || now,
     updatedAt: now,
-    pendingSync: true,
+    ...buildSyncMetadata(existing, data),
   }
   await put(STORE, record)
+  await enqueueOutbox({ entityType: 'followups', localId: record.id, operation: 'upsert' })
   return normalizeFollowUp(record, today)
 }
 
-export const deleteFollowUp = (id) => remove(STORE, id)
+export const deleteFollowUp = (id) => deleteWithOutbox(STORE, 'followups', id)
 
 // SYNTHETIC demo records, only added when the user clicks "Load sample follow-ups".
 // Every sample follow-up is linked to an existing patientId and its householdId.

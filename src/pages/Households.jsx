@@ -1,17 +1,23 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Plus, Search, Pencil, Trash2, Home, Phone, MapPin, Users } from 'lucide-react'
+import { Plus, Search, Pencil, Trash2, Home, Phone, MapPin, Users, Mic, FileEdit } from 'lucide-react'
 import Modal from '../components/Modal.jsx'
 import HouseholdForm from '../components/HouseholdForm.jsx'
+import HouseholdVoiceForm from '../components/HouseholdVoiceForm.jsx'
 import { listHouseholds, saveHousehold, deleteHousehold, seedSampleHouseholds } from '../db/households.js'
 import { useLocale } from '../context/LocaleContext.jsx'
+import { getHouseholdVoiceText } from '../i18n/householdVoiceTranslations.js'
+
+const EMPTY_DRAFT = { headName: '', village: '', address: '', members: '', phone: '', notes: '' }
 
 export default function Households() {
-  const { t } = useLocale()
+  const { locale, t } = useLocale()
   const [items, setItems] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [query, setQuery] = useState('')
   const [editing, setEditing] = useState(null) // null = closed, {} = new, record = edit
+  const [modalMode, setModalMode] = useState('voice') // 'voice' | 'manual'
+  const [voiceDraft, setVoiceDraft] = useState(EMPTY_DRAFT)
   const [confirmId, setConfirmId] = useState(null)
 
   const load = useCallback(async () => {
@@ -26,6 +32,12 @@ export default function Households() {
     return q ? items.filter((h) => [h.headName, h.village, h.phone].some((v) => v?.toLowerCase().includes(q))) : items
   }, [items, query])
 
+  const openNew = (mode = 'voice') => {
+    setVoiceDraft(EMPTY_DRAFT)
+    setModalMode(mode)
+    setEditing({})
+  }
+
   const save = async (data) => { await saveHousehold(data); setEditing(null); load() }
   const remove = async (id) => { await deleteHousehold(id); setConfirmId(null); load() }
   const seed = async () => { await seedSampleHouseholds(); load() }
@@ -37,7 +49,15 @@ export default function Households() {
           <h1 className="text-2xl font-bold text-slate-900">{t('households.title')}</h1>
           <p className="text-sm text-slate-500">{t('common.savedCount', { count: items.length })}</p>
         </div>
-        <button className="btn-primary" onClick={() => setEditing({})}><Plus size={18} aria-hidden /> {t('households.add')}</button>
+        <div className="flex flex-wrap gap-2">
+          <button
+            className="inline-flex items-center justify-center gap-2 rounded-xl border border-brand-200 bg-brand-50 px-4 py-2.5 text-sm font-semibold text-brand-800 transition hover:bg-brand-100"
+            onClick={() => openNew('voice')}
+          >
+            <Mic size={18} aria-hidden /> {getHouseholdVoiceText(locale.language, 'voiceMode')}
+          </button>
+          <button className="btn-primary" onClick={() => openNew('manual')}><Plus size={18} aria-hidden /> {t('households.add')}</button>
+        </div>
       </div>
 
       {items.length > 0 && (
@@ -57,7 +77,15 @@ export default function Households() {
           <h2 className="mt-4 font-semibold text-slate-900">{t('households.emptyTitle')}</h2>
           <p className="mt-1 text-sm text-slate-500">{t('households.emptyDesc')}</p>
           <div className="mt-5 flex flex-wrap justify-center gap-3">
-            <button className="btn-primary" onClick={() => setEditing({})}><Plus size={18} aria-hidden /> {t('households.add')}</button>
+            <div className="flex flex-wrap gap-2">
+          <button
+            className="inline-flex items-center justify-center gap-2 rounded-xl border border-brand-200 bg-brand-50 px-4 py-2.5 text-sm font-semibold text-brand-800 transition hover:bg-brand-100"
+            onClick={() => openNew('voice')}
+          >
+            <Mic size={18} aria-hidden /> {getHouseholdVoiceText(locale.language, 'voiceMode')}
+          </button>
+          <button className="btn-primary" onClick={() => openNew('manual')}><Plus size={18} aria-hidden /> {t('households.add')}</button>
+        </div>
             <button className="rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-white" onClick={seed}>{t('households.loadSample')}</button>
           </div>
         </div>
@@ -94,7 +122,50 @@ export default function Households() {
 
       {editing && (
         <Modal title={editing.id ? t('households.edit') : t('households.add')} onClose={() => setEditing(null)}>
-          <HouseholdForm initial={editing} onSave={save} onCancel={() => setEditing(null)} />
+          {!editing.id && (
+            <div className="mb-4 grid grid-cols-2 gap-1.5 rounded-xl bg-slate-100 p-1" role="tablist" aria-label="Registration mode">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={modalMode === 'voice'}
+                onClick={() => setModalMode('voice')}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition ${
+                  modalMode === 'voice' ? 'bg-white text-brand-800 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Mic size={14} aria-hidden />
+                <span>{getHouseholdVoiceText(locale.language, 'voiceMode')}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={modalMode === 'manual'}
+                onClick={() => setModalMode('manual')}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition ${
+                  modalMode === 'manual' ? 'bg-white text-brand-800 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <FileEdit size={14} aria-hidden />
+                <span>{getHouseholdVoiceText(locale.language, 'manualMode')}</span>
+              </button>
+            </div>
+          )}
+
+          {!editing.id && modalMode === 'voice' ? (
+            <HouseholdVoiceForm
+              form={voiceDraft}
+              setForm={setVoiceDraft}
+              onSave={save}
+              onEditManually={() => setModalMode('manual')}
+              onCancel={() => setEditing(null)}
+            />
+          ) : (
+            <HouseholdForm
+              initial={editing.id ? editing : { ...voiceDraft, members: voiceDraft.members || 1 }}
+              onSave={save}
+              onCancel={() => setEditing(null)}
+            />
+          )}
         </Modal>
       )}
     </div>

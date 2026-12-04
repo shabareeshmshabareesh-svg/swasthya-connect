@@ -14,6 +14,10 @@ import {
   CalendarPlus,
   ClipboardList,
   HeartHandshake,
+  HelpCircle,
+  RefreshCw,
+  BookOpen,
+  Wifi,
 } from 'lucide-react'
 import { useLocale } from '../context/LocaleContext.jsx'
 import { LANGUAGES } from '../i18n/regions.js'
@@ -21,7 +25,8 @@ import { useOnline } from '../components/ConnectionStatus.jsx'
 import FormField from '../components/FormField.jsx'
 import GovernmentBenefitsChat from '../components/GovernmentBenefitsChat.jsx'
 import { useSpeechInput } from '../hooks/useSpeechInput.js'
-import { extractVisitFromNote } from '../services/visitAiService.js'
+import { extractVisitFromNote, diagnoseAiConnection, AI_CONNECTION_STATES } from '../services/visitAiService.js'
+import { getSwasthyaAiCopy } from '../i18n/swasthyaAiTranslations.js'
 import { listPatients } from '../db/patients.js'
 import { listHouseholds } from '../db/households.js'
 import { saveVisit, VISIT_TYPES, VISIT_STATUSES } from '../db/visits.js'
@@ -59,6 +64,25 @@ export default function SwasthyaAi() {
   const [formErrors, setFormErrors] = useState({})
   const [saving, setSaving] = useState(false)
   const [savedNotice, setSavedNotice] = useState('')
+  const [aiStatus, setAiStatus] = useState({ state: null, detail: '' })
+  const [checkingStatus, setCheckingStatus] = useState(false)
+  const [guideOpen, setGuideOpen] = useState(true)
+
+  const aiCopy = useMemo(() => getSwasthyaAiCopy(locale.language), [locale.language])
+
+  const runConnectionCheck = useCallback(async () => {
+    setCheckingStatus(true)
+    try {
+      const diag = await diagnoseAiConnection({ online })
+      setAiStatus(diag)
+    } finally {
+      setCheckingStatus(false)
+    }
+  }, [online])
+
+  useEffect(() => {
+    runConnectionCheck()
+  }, [runConnectionCheck])
 
   const loadData = useCallback(async () => {
     try {
@@ -136,7 +160,15 @@ export default function SwasthyaAi() {
       })
       setFormErrors({})
     } catch (err) {
-      setAiError(err?.message || 'Could not process note with AI. Your original text is preserved.')
+      const statusCopy = err?.code && aiCopy.status[err.code]
+      setAiError(
+        statusCopy
+          ? `${statusCopy.title}: ${statusCopy.description}`
+          : err?.message || 'Could not process note with AI. Your original text is preserved.'
+      )
+      if (err?.code) {
+        setAiStatus({ state: err.code, detail: err.message || '' })
+      }
     } finally {
       setProcessing(false)
     }
@@ -256,7 +288,7 @@ export default function SwasthyaAi() {
           </h1>
           <p className="text-sm text-slate-500">
             {mode === 'field'
-              ? 'AI-assisted field visit documentation with worker review before saving'
+              ? aiCopy.introSubtitle
               : 'Swasthya Sahayak — Your Personal Government Benefits Assistant'}
           </p>
         </div>
@@ -317,12 +349,106 @@ export default function SwasthyaAi() {
       ) : (
         <>
 
+      {/* Localized 6-Step Field Assistant Guide */}
+      <section className="card overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-brand-50/60 px-5 py-3.5">
+          <div className="flex items-center gap-2">
+            <HelpCircle size={18} className="text-brand-700" aria-hidden />
+            <h2 className="text-sm font-semibold text-brand-900">{aiCopy.introTitle}</h2>
+          </div>
+          <button
+            type="button"
+            onClick={() => setGuideOpen((v) => !v)}
+            className="text-xs font-semibold text-brand-700 hover:underline"
+          >
+            {guideOpen ? aiCopy.hideGuide : aiCopy.showGuide}
+          </button>
+        </div>
+
+        {guideOpen && (
+          <div className="space-y-4 p-5">
+            {aiCopy.tuluFallbackNotice && (
+              <p className="rounded-xl bg-amber-50 px-3.5 py-2 text-xs text-amber-800">
+                {aiCopy.tuluFallbackNotice}
+              </p>
+            )}
+            <ol className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+              {aiCopy.steps.map((stepText, idx) => (
+                <li
+                  key={idx}
+                  className="flex items-start gap-2.5 rounded-xl border border-slate-100 bg-slate-50/70 p-3 text-xs text-slate-700"
+                >
+                  <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-brand-700 text-[11px] font-bold text-white">
+                    {idx + 1}
+                  </span>
+                  <span>{stepText}</span>
+                </li>
+              ))}
+            </ol>
+
+            {/* Demonstration Example (Synthetic) */}
+            <div className="rounded-xl border border-brand-100 bg-brand-50/40 p-3.5 text-xs">
+              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-brand-900">
+                  <BookOpen size={14} aria-hidden />
+                  {aiCopy.demoTitle}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setNote(aiCopy.demoNote)}
+                  className="rounded-lg border border-brand-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-brand-700 hover:bg-brand-50"
+                >
+                  {aiCopy.useDemoLabel}
+                </button>
+              </div>
+              <p className="italic text-slate-700">“{aiCopy.demoNote}”</p>
+              <p className="mt-1 text-slate-600">{aiCopy.demoResultHint}</p>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* AI Connection Diagnostics */}
+      {aiStatus.state && (
+        <div
+          role="status"
+          className={`flex flex-wrap items-start justify-between gap-3 rounded-2xl border px-4 py-3 text-xs ${
+            aiStatus.state === AI_CONNECTION_STATES.AI_READY
+              ? 'border-brand-200 bg-brand-50 text-brand-900'
+              : 'border-amber-200 bg-amber-50 text-amber-900'
+          }`}
+        >
+          <div className="flex items-start gap-2.5">
+            {aiStatus.state === AI_CONNECTION_STATES.AI_READY ? (
+              <Wifi size={17} className="mt-0.5 shrink-0 text-brand-700" aria-hidden />
+            ) : (
+              <AlertTriangle size={17} className="mt-0.5 shrink-0 text-amber-700" aria-hidden />
+            )}
+            <div>
+              <p className="font-semibold">
+                {(aiCopy.status[aiStatus.state] || aiCopy.status.AI_UNAVAILABLE).title}
+              </p>
+              <p className="mt-0.5 opacity-90">
+                {(aiCopy.status[aiStatus.state] || aiCopy.status.AI_UNAVAILABLE).description}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={runConnectionCheck}
+            disabled={checkingStatus}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-current/20 bg-white/80 px-3 py-1.5 text-[11px] font-semibold transition hover:bg-white disabled:opacity-50"
+          >
+            <RefreshCw size={12} className={checkingStatus ? 'animate-spin' : ''} aria-hidden />
+            <span>{aiCopy.checkStatusLabel}</span>
+          </button>
+        </div>
+      )}
+
       {/* Safety & privacy reminder */}
       <div className="flex items-start gap-3 rounded-2xl border border-brand-100 bg-brand-50 px-4 py-3 text-xs text-brand-900">
         <ShieldAlert size={18} className="mt-0.5 shrink-0 text-brand-700" aria-hidden />
-        <p>
-          <strong>Worker verification required:</strong> Swasthya AI helps structure field notes only—it does not provide medical diagnoses or prescriptions, and raw voice audio is not stored. Always review and confirm patient identity and all fields before saving.
-        </p>
+        <p>{aiCopy.safetyNote}</p>
       </div>
 
       {!online && (
@@ -354,7 +480,7 @@ export default function SwasthyaAi() {
       {/* Step 1: Field visit note input */}
       <section className="card space-y-4 p-6">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="font-semibold text-slate-900">1. Describe the field visit</h2>
+          <h2 className="font-semibold text-slate-900">{aiCopy.step1Title}</h2>
           {speech.supported ? (
             <button
               type="button"
@@ -407,12 +533,12 @@ export default function SwasthyaAi() {
             {processing ? (
               <>
                 <Loader2 size={16} className="animate-spin" aria-hidden />
-                <span>Processing with Swasthya AI…</span>
+                <span>{aiCopy.processingLabel}</span>
               </>
             ) : (
               <>
                 <Sparkles size={16} aria-hidden />
-                <span>Process with Swasthya AI</span>
+                <span>{aiCopy.processButton}</span>
               </>
             )}
           </button>
@@ -423,7 +549,7 @@ export default function SwasthyaAi() {
             className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
           >
             <FileEdit size={16} aria-hidden />
-            <span>Enter manually</span>
+            <span>{aiCopy.manualButton}</span>
           </button>
         </div>
       </section>
@@ -433,10 +559,8 @@ export default function SwasthyaAi() {
         <section className="card p-6">
           <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 className="font-semibold text-slate-900">2. Review & confirm before saving</h2>
-              <p className="text-xs text-slate-500">
-                Verify every field. Nothing is saved to IndexedDB until you click Confirm & Save.
-              </p>
+              <h2 className="font-semibold text-slate-900">{aiCopy.step2Title}</h2>
+              <p className="text-xs text-slate-500">{aiCopy.step2Subtitle}</p>
             </div>
             {aiMeta && (
               <span className="rounded-full bg-accent-50 px-3 py-1 text-xs font-semibold text-accent-600">

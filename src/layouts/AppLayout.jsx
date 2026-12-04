@@ -1,16 +1,20 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Outlet } from 'react-router-dom'
 import { Menu } from 'lucide-react'
 import Sidebar from '../components/Sidebar.jsx'
 import ConnectionStatus from '../components/ConnectionStatus.jsx'
+import SyncStatusBadge from '../components/SyncStatusBadge.jsx'
 import InstallAppButton from '../components/InstallAppButton.jsx'
 import SwasthyaMitra from '../components/SwasthyaMitra.jsx'
 import { useAuth, ROLES } from '../context/AuthContext.jsx'
+import { startAutoSync } from '../services/syncService.js'
 
 export default function AppLayout() {
   const [open, setOpen] = useState(false)
   const { user } = useAuth()
   const roleLabel = ROLES.find((r) => r.id === user.role)?.label
+
+  useEffect(() => startAutoSync(), [])
 
   return (
     <div className="min-h-screen">
@@ -21,6 +25,7 @@ export default function AppLayout() {
           <div className="ml-auto flex items-center gap-3 sm:gap-4">
             <InstallAppButton />
             <ConnectionStatus />
+            <SyncStatusBadge />
             <div className="flex items-center gap-3">
               <span className="grid h-9 w-9 place-items-center rounded-full bg-brand-700 text-sm font-bold text-white">{user.name[0]}</span>
               <div className="hidden leading-tight sm:block">

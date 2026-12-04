@@ -12,14 +12,36 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
+  Mic,
+  FileEdit,
 } from 'lucide-react'
 import Modal from '../components/Modal.jsx'
 import StatCard from '../components/StatCard.jsx'
 import VisitForm from '../components/VisitForm.jsx'
+import ConversationalVoiceEntry from '../components/ConversationalVoiceEntry.jsx'
 import { listVisits, saveVisit, deleteVisit, seedSampleVisits, VISIT_STATUSES } from '../db/visits.js'
+import { saveFollowUp, getTodayDate } from '../db/followups.js'
 import { listPatients } from '../db/patients.js'
 import { listHouseholds } from '../db/households.js'
 import { useLocale } from '../context/LocaleContext.jsx'
+import { getHouseholdVoiceText } from '../i18n/householdVoiceTranslations.js'
+import { getEntityVoiceText } from '../i18n/entityVoiceTranslations.js'
+import {
+  parseVisitSpeech,
+  parseVisitSingleField,
+  getMissingVisitFields,
+} from '../services/entityVoiceParsers.js'
+
+const EMPTY_VISIT_DRAFT = () => ({
+  patientId: '',
+  householdId: '',
+  visitDate: getTodayDate(),
+  visitType: '',
+  status: '',
+  observations: '',
+  actionTaken: '',
+  followUpDate: '',
+})
 
 const STATUS_BADGE = {
   Completed: 'bg-brand-50 text-brand-700',
@@ -29,7 +51,8 @@ const STATUS_BADGE = {
 }
 
 export default function Visits() {
-  const { t } = useLocale()
+  const { locale, t } = useLocale()
+  const lang = locale.language || 'en'
   const [visits, setVisits] = useState([])
   const [patients, setPatients] = useState([])
   const [households, setHouseholds] = useState([])
@@ -39,6 +62,8 @@ export default function Visits() {
   const [query, setQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState('All')
   const [editing, setEditing] = useState(null)
+  const [modalMode, setModalMode] = useState('voice')
+  const [voiceDraft, setVoiceDraft] = useState(EMPTY_VISIT_DRAFT)
   const [confirmDelete, setConfirmDelete] = useState(null)
 
   const load = useCallback(async () => {
@@ -84,10 +109,27 @@ export default function Visits() {
     })
   }, [visits, query, statusFilter, patientMap, householdMap])
 
+  const openNew = (mode = 'voice') => {
+    setVoiceDraft(EMPTY_VISIT_DRAFT())
+    setModalMode(mode)
+    setEditing({})
+  }
+
   const handleSave = async (data) => {
     try {
       const isEdit = Boolean(data.id)
-      await saveVisit(data)
+      const saved = await saveVisit(data)
+      if (!isEdit && data.createFollowUpFromVoice && data.followUpDate) {
+        await saveFollowUp({
+          patientId: saved.patientId,
+          householdId: saved.householdId,
+          visitId: saved.id,
+          scheduledDate: data.followUpDate,
+          reason: data.visitType || 'Follow-up check',
+          notes: data.actionTaken || '',
+          status: 'Pending',
+        })
+      }
       setEditing(null)
       await load()
       showNotice(isEdit ? t('visits.noticeUpdated') : t('visits.noticeRecorded'))
@@ -124,14 +166,23 @@ export default function Visits() {
           <h1 className="text-2xl font-bold text-slate-900">{t('visits.title')}</h1>
           <p className="text-sm text-slate-500">{t('common.savedCount', { count: visits.length })}</p>
         </div>
-        <button
-          className="btn-primary disabled:cursor-not-allowed disabled:opacity-50"
-          onClick={() => setEditing({})}
-          disabled={patients.length === 0}
-          title={patients.length === 0 ? 'Register a patient first before recording a visit' : undefined}
-        >
-          <Plus size={18} aria-hidden /> {t('visits.record')}
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <button
+            className="inline-flex items-center justify-center gap-2 rounded-xl border border-brand-200 bg-brand-50 px-4 py-2.5 text-sm font-semibold text-brand-800 transition hover:bg-brand-100 disabled:cursor-not-allowed disabled:opacity-50"
+            onClick={() => openNew('voice')}
+            disabled={patients.length === 0}
+          >
+            <Mic size={18} aria-hidden /> {getHouseholdVoiceText(lang, 'voiceMode')}
+          </button>
+          <button
+            className="btn-primary disabled:cursor-not-allowed disabled:opacity-50"
+            onClick={() => openNew('manual')}
+            disabled={patients.length === 0}
+            title={patients.length === 0 ? 'Register a patient first before recording a visit' : undefined}
+          >
+            <Plus size={18} aria-hidden /> {t('visits.record')}
+          </button>
+        </div>
       </div>
 
       {notice && (
@@ -341,13 +392,151 @@ export default function Visits() {
 
       {editing && (
         <Modal title={editing.id ? t('visits.edit') : t('visits.record')} onClose={() => setEditing(null)}>
-          <VisitForm
-            initial={editing}
-            patients={patients}
-            households={households}
-            onSave={handleSave}
-            onCancel={() => setEditing(null)}
-          />
+          {!editing.id && (
+            <div className="mb-4 grid grid-cols-2 gap-1.5 rounded-xl bg-slate-100 p-1" role="tablist" aria-label="Registration mode">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={modalMode === 'voice'}
+                onClick={() => setModalMode('voice')}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition ${
+                  modalMode === 'voice' ? 'bg-white text-brand-800 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Mic size={14} aria-hidden />
+                <span>{getHouseholdVoiceText(lang, 'voiceMode')}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={modalMode === 'manual'}
+                onClick={() => setModalMode('manual')}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition ${
+                  modalMode === 'manual' ? 'bg-white text-brand-800 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <FileEdit size={14} aria-hidden />
+                <span>{getHouseholdVoiceText(lang, 'manualMode')}</span>
+              </button>
+            </div>
+          )}
+
+          {!editing.id && modalMode === 'voice' ? (
+            <ConversationalVoiceEntry
+              form={voiceDraft}
+              setForm={setVoiceDraft}
+              requiredFields={[
+                { key: 'patientId', label: t('visits.form.patient') },
+                { key: 'visitDate', label: t('visits.form.visitDate') },
+                { key: 'visitType', label: t('visits.form.visitType') },
+                { key: 'observations', label: t('visits.form.observations') },
+                { key: 'actionTaken', label: t('visits.form.actionTaken') },
+                { key: 'status', label: t('visits.form.status') },
+              ]}
+              getMissingFields={getMissingVisitFields}
+              getQuestion={(field, hasCaptured) =>
+                getEntityVoiceText(lang, hasCaptured || field !== 'patientId' ? `visit_ask_${field}` : 'visit_initialPrompt')
+              }
+              getReadback={(f) =>
+                getEntityVoiceText(lang, 'visit_readback', {
+                  patientName: patientMap.get(f.patientId)?.fullName || '',
+                  visitDate: f.visitDate,
+                  visitType: f.visitType,
+                  status: f.status,
+                  observations: f.observations,
+                  actionTaken: f.actionTaken,
+                })
+              }
+              parseTranscript={(raw, currentField) => {
+                const multi = parseVisitSpeech(raw, patients)
+                let updates = { ...multi }
+                if (currentField && !updates[currentField]) {
+                  updates = { ...updates, ...parseVisitSingleField(currentField, raw, patients) }
+                }
+                return { updates }
+              }}
+              renderFieldHelper={(field, f, setF) =>
+                field === 'patientId' ? (
+                  <select
+                    className="input"
+                    value={f.patientId}
+                    onChange={(e) => {
+                      const p = patientMap.get(e.target.value)
+                      setF({ ...f, patientId: e.target.value, householdId: p?.householdId || '' })
+                    }}
+                    aria-label={t('visits.form.patient')}
+                  >
+                    <option value="">Select a patient…</option>
+                    {patients.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.fullName} ({p.age} yrs, {p.gender})
+                      </option>
+                    ))}
+                  </select>
+                ) : null
+              }
+              renderSummary={(f) => (
+                <dl className="grid gap-2 sm:grid-cols-2">
+                  <div>
+                    <dt className="text-xs text-slate-500">{t('visits.form.patient')}</dt>
+                    <dd className="font-semibold text-slate-900">{patientMap.get(f.patientId)?.fullName || '—'}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs text-slate-500">{t('visits.form.visitDate')}</dt>
+                    <dd className="font-semibold text-slate-900">{f.visitDate}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs text-slate-500">{t('visits.form.visitType')}</dt>
+                    <dd className="font-semibold text-slate-900">{f.visitType}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs text-slate-500">{t('visits.form.status')}</dt>
+                    <dd className="font-semibold text-slate-900">{f.status}</dd>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <dt className="text-xs text-slate-500">{t('visits.form.observations')}</dt>
+                    <dd className="text-slate-800">{f.observations}</dd>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <dt className="text-xs text-slate-500">{t('visits.form.actionTaken')}</dt>
+                    <dd className="text-slate-800">{f.actionTaken}</dd>
+                  </div>
+                  {f.followUpDate && (
+                    <div className="sm:col-span-2">
+                      <dt className="text-xs text-slate-500">{t('visits.form.followUpDate')}</dt>
+                      <dd className="font-semibold text-brand-700">{f.followUpDate} (will also schedule follow-up)</dd>
+                    </div>
+                  )}
+                </dl>
+              )}
+              onConfirmSave={(f) =>
+                handleSave({
+                  ...f,
+                  observations: f.observations.trim(),
+                  actionTaken: f.actionTaken.trim(),
+                  createFollowUpFromVoice: Boolean(f.followUpDate),
+                })
+              }
+              onEditManually={() => setModalMode('manual')}
+              onCancel={() => setEditing(null)}
+            />
+          ) : (
+            <VisitForm
+              initial={
+                editing.id
+                  ? editing
+                  : {
+                      ...voiceDraft,
+                      visitType: voiceDraft.visitType || 'Home Visit',
+                      status: voiceDraft.status || 'Completed',
+                    }
+              }
+              patients={patients}
+              households={households}
+              onSave={handleSave}
+              onCancel={() => setEditing(null)}
+            />
+          )}
         </Modal>
       )}
 

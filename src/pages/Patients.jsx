@@ -1,21 +1,44 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Plus, Search, Pencil, Trash2, Users, Home, Phone, HeartPulse, AlertTriangle } from 'lucide-react'
+import { Plus, Search, Pencil, Trash2, Users, Home, Phone, HeartPulse, AlertTriangle, Mic, FileEdit } from 'lucide-react'
 import Modal from '../components/Modal.jsx'
 import StatCard from '../components/StatCard.jsx'
 import PatientForm from '../components/PatientForm.jsx'
+import ConversationalVoiceEntry from '../components/ConversationalVoiceEntry.jsx'
 import { listPatients, savePatient, deletePatient, seedSamplePatients, HEALTH_CATEGORIES } from '../db/patients.js'
 import { listHouseholds } from '../db/households.js'
 import { useLocale } from '../context/LocaleContext.jsx'
+import { getHouseholdVoiceText } from '../i18n/householdVoiceTranslations.js'
+import { getEntityVoiceText } from '../i18n/entityVoiceTranslations.js'
+import {
+  parsePatientSpeech,
+  parsePatientSingleField,
+  getMissingPatientFields,
+} from '../services/entityVoiceParsers.js'
+
+const EMPTY_PATIENT_DRAFT = {
+  fullName: '',
+  age: '',
+  gender: '',
+  healthCategory: '',
+  householdId: '',
+  phoneNumber: '',
+  dateOfBirth: '',
+  address: '',
+  notes: '',
+}
 
 export default function Patients() {
-  const { t } = useLocale()
+  const { locale, t } = useLocale()
+  const lang = locale.language || 'en'
   const [patients, setPatients] = useState([])
   const [households, setHouseholds] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [query, setQuery] = useState('')
   const [editing, setEditing] = useState(null) // null = closed, {} = new, record = edit
+  const [modalMode, setModalMode] = useState('voice')
+  const [voiceDraft, setVoiceDraft] = useState(EMPTY_PATIENT_DRAFT)
   const [confirmDelete, setConfirmDelete] = useState(null) // null = closed, patient record = confirm
 
   const load = useCallback(async () => {
@@ -60,6 +83,12 @@ export default function Patients() {
     })
   }, [patients, query, householdMap])
 
+  const openNew = (mode = 'voice') => {
+    setVoiceDraft(EMPTY_PATIENT_DRAFT)
+    setModalMode(mode)
+    setEditing({})
+  }
+
   const handleSave = async (data) => {
     await savePatient(data)
     setEditing(null)
@@ -84,14 +113,23 @@ export default function Patients() {
           <h1 className="text-2xl font-bold text-slate-900">{t('patients.title')}</h1>
           <p className="text-sm text-slate-500">{t('common.savedCount', { count: patients.length })}</p>
         </div>
-        <button
-          className="btn-primary disabled:cursor-not-allowed disabled:opacity-50"
-          onClick={() => setEditing({})}
-          disabled={households.length === 0}
-          title={households.length === 0 ? 'Add a household first before registering a patient' : undefined}
-        >
-          <Plus size={18} aria-hidden /> {t('patients.add')}
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <button
+            className="inline-flex items-center justify-center gap-2 rounded-xl border border-brand-200 bg-brand-50 px-4 py-2.5 text-sm font-semibold text-brand-800 transition hover:bg-brand-100 disabled:cursor-not-allowed disabled:opacity-50"
+            onClick={() => openNew('voice')}
+            disabled={households.length === 0}
+          >
+            <Mic size={18} aria-hidden /> {getHouseholdVoiceText(lang, 'voiceMode')}
+          </button>
+          <button
+            className="btn-primary disabled:cursor-not-allowed disabled:opacity-50"
+            onClick={() => openNew('manual')}
+            disabled={households.length === 0}
+            title={households.length === 0 ? 'Add a household first before registering a patient' : undefined}
+          >
+            <Plus size={18} aria-hidden /> {t('patients.add')}
+          </button>
+        </div>
       </div>
 
       {/* A. Patient overview */}
@@ -259,12 +297,139 @@ export default function Patients() {
 
       {editing && (
         <Modal title={editing.id ? t('patients.edit') : t('patients.add')} onClose={() => setEditing(null)}>
-          <PatientForm
-            initial={editing}
-            households={households}
-            onSave={handleSave}
-            onCancel={() => setEditing(null)}
-          />
+          {!editing.id && (
+            <div className="mb-4 grid grid-cols-2 gap-1.5 rounded-xl bg-slate-100 p-1" role="tablist" aria-label="Registration mode">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={modalMode === 'voice'}
+                onClick={() => setModalMode('voice')}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition ${
+                  modalMode === 'voice' ? 'bg-white text-brand-800 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Mic size={14} aria-hidden />
+                <span>{getHouseholdVoiceText(lang, 'voiceMode')}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={modalMode === 'manual'}
+                onClick={() => setModalMode('manual')}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition ${
+                  modalMode === 'manual' ? 'bg-white text-brand-800 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <FileEdit size={14} aria-hidden />
+                <span>{getHouseholdVoiceText(lang, 'manualMode')}</span>
+              </button>
+            </div>
+          )}
+
+          {!editing.id && modalMode === 'voice' ? (
+            <ConversationalVoiceEntry
+              form={voiceDraft}
+              setForm={setVoiceDraft}
+              requiredFields={[
+                { key: 'fullName', label: t('patients.form.fullName') },
+                { key: 'age', label: t('patients.form.age') },
+                { key: 'gender', label: t('patients.form.gender') },
+                { key: 'healthCategory', label: t('patients.form.healthCategory') },
+                { key: 'householdId', label: t('patients.form.household') },
+              ]}
+              getMissingFields={getMissingPatientFields}
+              getQuestion={(field, hasCaptured) =>
+                getEntityVoiceText(lang, hasCaptured || field !== 'fullName' ? `patient_ask_${field}` : 'patient_initialPrompt')
+              }
+              getReadback={(f) =>
+                getEntityVoiceText(lang, 'patient_readback', {
+                  fullName: f.fullName,
+                  age: f.age,
+                  gender: f.gender,
+                  healthCategory: f.healthCategory,
+                  householdName: householdMap.get(f.householdId)?.headName || '',
+                })
+              }
+              parseTranscript={(raw, currentField) => {
+                const multi = parsePatientSpeech(raw, households)
+                let updates = { ...multi }
+                if (currentField && (updates[currentField] === undefined || updates[currentField] === '')) {
+                  updates = { ...updates, ...parsePatientSingleField(currentField, raw, households) }
+                }
+                return { updates }
+              }}
+              renderFieldHelper={(field, f, setF) =>
+                field === 'householdId' ? (
+                  <select
+                    className="input"
+                    value={f.householdId}
+                    onChange={(e) => setF({ ...f, householdId: e.target.value })}
+                    aria-label={t('patients.form.household')}
+                  >
+                    <option value="">Select a household…</option>
+                    {households.map((h) => (
+                      <option key={h.id} value={h.id}>
+                        {h.headName} — {h.village}
+                      </option>
+                    ))}
+                  </select>
+                ) : null
+              }
+              renderSummary={(f) => (
+                <dl className="grid gap-2 sm:grid-cols-2">
+                  <div>
+                    <dt className="text-xs text-slate-500">{t('patients.form.fullName')}</dt>
+                    <dd className="font-semibold text-slate-900">{f.fullName}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs text-slate-500">{t('patients.form.age')}</dt>
+                    <dd className="font-semibold text-slate-900">{f.age}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs text-slate-500">{t('patients.form.gender')}</dt>
+                    <dd className="font-semibold text-slate-900">{f.gender}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs text-slate-500">{t('patients.form.healthCategory')}</dt>
+                    <dd className="font-semibold text-slate-900">{f.healthCategory}</dd>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <dt className="text-xs text-slate-500">{t('patients.form.household')}</dt>
+                    <dd className="font-semibold text-slate-900">
+                      {householdMap.get(f.householdId)?.headName || '—'}
+                    </dd>
+                  </div>
+                </dl>
+              )}
+              onConfirmSave={(f) =>
+                handleSave({
+                  ...f,
+                  fullName: f.fullName.trim(),
+                  age: Number(f.age),
+                  phoneNumber: (f.phoneNumber || '').trim(),
+                  address: (f.address || '').trim(),
+                  notes: (f.notes || '').trim(),
+                })
+              }
+              onEditManually={() => setModalMode('manual')}
+              onCancel={() => setEditing(null)}
+            />
+          ) : (
+            <PatientForm
+              initial={
+                editing.id
+                  ? editing
+                  : {
+                      ...voiceDraft,
+                      gender: voiceDraft.gender || 'Female',
+                      healthCategory: voiceDraft.healthCategory || 'General',
+                    }
+              }
+              households={households}
+              onSave={handleSave}
+              onCancel={() => setEditing(null)}
+            />
+          )}
         </Modal>
       )}
 
