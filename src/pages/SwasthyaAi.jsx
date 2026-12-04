@@ -160,15 +160,9 @@ export default function SwasthyaAi() {
       })
       setFormErrors({})
     } catch (err) {
-      const statusCopy = err?.code && aiCopy.status[err.code]
-      setAiError(
-        statusCopy
-          ? `${statusCopy.title}: ${statusCopy.description}`
-          : err?.message || 'Could not process note with AI. Your original text is preserved.'
-      )
-      if (err?.code) {
-        setAiStatus({ state: err.code, detail: err.message || '' })
-      }
+      const statusCopy = (err?.code && aiCopy.status[err.code]) || aiCopy.status.AI_UNAVAILABLE
+      setAiError(`${statusCopy.title}: ${statusCopy.description}`)
+      setAiStatus({ state: err?.code || AI_CONNECTION_STATES.AI_UNAVAILABLE, detail: '' })
     } finally {
       setProcessing(false)
     }

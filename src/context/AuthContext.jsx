@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState } from 'react'
-import { supabase, isSupabaseConfigured } from '../lib/supabase.js'
+import { supabase, isSupabaseConfigured, supabaseConfigError } from '../lib/supabase.js'
 
 const AuthContext = createContext(null)
 
@@ -159,10 +159,12 @@ export function AuthProvider({ children }) {
   }, [])
 
   const login = useCallback(
-    async ({ email, password, role = 'asha' }) => {
+    async ({ email, password }) => {
       setAuthError('')
       if (!isSupabaseConfigured || !supabase) {
-        return loginDemo({ email, role })
+        const msg = supabaseConfigError || 'Cloud sign-in is unavailable. Use Local Demo Mode.'
+        setAuthError(msg)
+        throw new Error(msg)
       }
       const { data, error } = await supabase.auth.signInWithPassword({
         email: email.trim(),
@@ -175,7 +177,7 @@ export function AuthProvider({ children }) {
       await applySupabaseAuthUser(data.user)
       return data.user
     },
-    [applySupabaseAuthUser, loginDemo]
+    [applySupabaseAuthUser]
   )
 
   const logout = useCallback(async () => {
@@ -201,6 +203,7 @@ export function AuthProvider({ children }) {
         authError,
         isSupabaseConfigured,
         isDemo: session?.authMode === 'demo',
+        isOfflineCached: session?.authMode === 'supabase-offline-cache',
         login,
         loginDemo,
         logout,

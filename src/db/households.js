@@ -1,5 +1,5 @@
-import { getAll, getById, count, put, bulkPut } from './index.js'
-import { buildSyncMetadata, deleteWithOutbox, enqueueOutbox } from './syncOutbox.js'
+import { getAll, getById, count, bulkPut } from './index.js'
+import { buildSyncMetadata, deleteWithOutbox, saveWithOutbox } from './syncOutbox.js'
 
 const STORE = 'households'
 
@@ -21,8 +21,7 @@ export async function saveHousehold(data) {
     updatedAt: now,
     ...buildSyncMetadata(existing, data),
   }
-  await put(STORE, record)
-  await enqueueOutbox({ entityType: 'households', localId: record.id, operation: 'upsert' })
+  await saveWithOutbox(STORE, 'households', record)
   return record
 }
 
@@ -40,10 +39,7 @@ export async function seedSampleHouseholds() {
     ['Mahesh', 'Village Cluster 3', 'House 41, canal road', 2, ''],
   ].map(([headName, village, address, members, phone]) => ({
     id: crypto.randomUUID(), headName, village, address, members, phone, notes: '',
-    createdAt: now, updatedAt: now, pendingSync: true, syncStatus: 'pending', remoteId: null, lastSyncedAt: null, syncError: null,
+    createdAt: now, updatedAt: now, pendingSync: false, syncStatus: 'local_demo', createdInDemo: true, remoteId: null, lastSyncedAt: null, syncError: null,
   }))
   await bulkPut(STORE, rows)
-  for (const r of rows) {
-    await enqueueOutbox({ entityType: 'households', localId: r.id, operation: 'upsert' })
-  }
 }

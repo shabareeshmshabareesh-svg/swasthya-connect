@@ -1,0 +1,334 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+
+// Minimal in-memory IndexedDB & Web Storage shims for Node ESM end-to-end tests
+function installBrowserShims() {
+  const storesData = new Map()
+  const storageMap = new Map()
+
+  globalThis.localStorage = {
+    getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+    setItem: (k, v) => storageMap.set(k, String(v)),
+    removeItem: (k) => storageMap.delete(k),
+    clear: () => storageMap.clear(),
+  }
+
+  function makeReq(executor) {
+    const req = { result: undefined, error: null, onsuccess: null, onerror: null, onupgradeneeded: null }
+    queueMicrotask(() => {
+      try {
+        executor(req)
+      } catch (err) {
+        req.error = err
+        req.onerror?.({ target: req })
+      }
+    })
+    return req
+  }
+
+  const fakeDb = {
+    objectStoreNames: {
+      contains: (name) => storesData.has(name),
+    },
+    createObjectStore: (name) => {
+      if (!storesData.has(name)) storesData.set(name, new Map())
+      return { createIndex: () => {} }
+    },
+    transaction: (storeNames) => {
+      const names = Array.isArray(storeNames) ? storeNames : [storeNames]
+      const tx = { oncomplete: null, onerror: null, onabort: null }
+      tx.objectStore = (name) => {
+        if (!names.includes(name)) throw new Error(`Store ${name} not in tx`)
+        if (!storesData.has(name)) storesData.set(name, new Map())
+        const map = storesData.get(name)
+        return {
+          getAll: () => makeReq((r) => { r.result = Array.from(map.values()); r.onsuccess?.() }),
+          get: (id) => makeReq((r) => { r.result = map.get(id); r.onsuccess?.() }),
+          count: () => makeReq((r) => { r.result = map.size; r.onsuccess?.() }),
+          put: (val) => makeReq((r) => { map.set(val.id, structuredClone(val)); r.result = val.id; r.onsuccess?.() }),
+          delete: (id) => makeReq((r) => { map.delete(id); r.result = undefined; r.onsuccess?.() }),
+        }
+      }
+      queueMicrotask(() => queueMicrotask(() => tx.oncomplete?.()))
+      return tx
+    },
+  }
+
+  globalThis.indexedDB = {
+    open: () =>
+      makeReq((req) => {
+        req.result = fakeDb
+        req.onupgradeneeded?.()
+        req.onsuccess?.()
+      }),
+  }
+
+  return { storesData, storageMap }
+}
+
+const { storesData } = installBrowserShims()
+
+const { validateSupabaseConfig } = await import('../src/lib/supabase.js')
+const { translations } = await import('../src/i18n/translations.js')
+const { getSwasthyaAiCopy } = await import('../src/i18n/swasthyaAiTranslations.js')
+const { AI_CONNECTION_STATES, diagnoseAiConnection } = await import('../src/services/visitAiService.js')
+const {
+  SYNC_ENTITY_ORDER,
+  makeOutboxId,
+  listOutbox,
+  removeOutboxItem,
+} = await import('../src/db/syncOutbox.js')
+const { saveHousehold } = await import('../src/db/households.js')
+const { savePatient } = await import('../src/db/patients.js')
+const { saveVisit, deleteVisit } = await import('../src/db/visits.js')
+const { saveFollowUp } = await import('../src/db/followups.js')
+const {
+  verifyCloudConnectivity,
+  reportCloudReachability,
+  getEffectiveOnline,
+} = await import('../src/services/networkStatus.js')
+const {
+  syncNow,
+  getSyncSummary,
+  computeBackoffMs,
+  isPermanentAuthError,
+  isNetworkOrTimeoutError,
+} = await import('../src/services/syncService.js')
+
+function resetStores() {
+  for (const map of storesData.values()) map.clear()
+  localStorage.clear()
+}
+
+function makeMockSupabase({
+  userId = 'user-1',
+  isActive = true,
+  failUpsertFor = null,
+  authErrorOnUpsert = false,
+  probeError = null,
+} = {}) {
+  const calls = []
+  let seq = 1
+
+  const client = {
+    auth: {
+      getSession: async () => ({
+        data: { session: userId ? { user: { id: userId }, access_token: 'tok' } : null },
+        error: null,
+      }),
+    },
+    from: (table) => {
+      const state = { table, op: null, payload: null, opts: null, filters: {} }
+      const builder = {
+        select: () => {
+          if (!state.op) state.op = 'select'
+          return builder
+        },
+        eq: (k, v) => {
+          state.filters[k] = v
+          return builder
+        },
+        upsert: (payload, opts) => {
+          state.op = 'upsert'
+          state.payload = payload
+          state.opts = opts
+          return builder
+        },
+        delete: () => {
+          state.op = 'delete'
+          return builder
+        },
+        maybeSingle: async () => {
+          if (table === 'profiles') {
+            if (probeError) return { data: null, error: probeError }
+            return { data: { id: userId, is_active: isActive }, error: null }
+          }
+          return { data: null, error: null }
+        },
+        single: async () => {
+          calls.push({ ...state })
+          if (authErrorOnUpsert) {
+            return { data: null, error: { status: 401, message: 'JWT expired' } }
+          }
+          if (failUpsertFor && failUpsertFor(table, state.payload)) {
+            return { data: null, error: new Error('TypeError: Failed to fetch') }
+          }
+          return {
+            data: { id: `remote-${table}-${seq++}`, updated_at: '2026-12-05T00:00:00Z' },
+            error: null,
+          }
+        },
+        then: (resolve) => {
+          if (state.op === 'delete') {
+            calls.push({ ...state })
+            return resolve({ error: null })
+          }
+          if (table === 'profiles' && probeError) {
+            return resolve({ data: null, error: probeError })
+          }
+          return resolve({ data: null, error: null })
+        },
+      }
+      return builder
+    },
+  }
+
+  return { client, calls }
+}
+
+test('validateSupabaseConfig accepts root project URL and rejects paths or missing values', () => {
+  assert.equal(validateSupabaseConfig('https://abcdefghijklmno.supabase.co', 'anon').valid, true)
+  assert.equal(validateSupabaseConfig('https://abcdefghijklmno.supabase.co/', 'anon').valid, true)
+  assert.equal(validateSupabaseConfig('https://abcdefghijklmno.supabase.co/rest/v1/', 'anon').code, 'INVALID_PATH')
+  assert.equal(validateSupabaseConfig('http://abcdefghijklmno.supabase.co', 'anon').code, 'INVALID_HOST')
+  assert.equal(validateSupabaseConfig('', '').code, 'MISSING_CONFIG')
+})
+
+test('translations cover all required login and sync keys in en, kn, ml, ta, te with tcy fallback', () => {
+  const requiredKeys = [
+    'appName', 'tagline', 'login.title', 'login.subtitle', 'login.email', 'login.password',
+    'login.signInSupabase', 'login.demoButton', 'login.offlineReady', 'login.configInvalid',
+    'sync.online', 'sync.offlineWorking', 'sync.syncing', 'sync.synced', 'sync.issue',
+    'sync.signInRequired', 'sync.syncNow', 'sync.lastSynced', 'sync.neverSynced',
+  ]
+  for (const lang of ['en', 'kn', 'ml', 'ta', 'te']) {
+    for (const key of requiredKeys) {
+      assert.ok(translations[lang]?.[key] && translations[lang][key] !== key, `Missing ${key} in ${lang}`)
+    }
+  }
+  assert.deepEqual(translations.tcy, {})
+})
+
+test('Swasthya AI guidance and all diagnostic states are localized in 6 modes', async () => {
+  for (const lang of ['en', 'kn', 'ml', 'ta', 'te', 'tcy']) {
+    const copy = getSwasthyaAiCopy(lang)
+    assert.equal(copy.steps.length, 6)
+    for (const state of Object.values(AI_CONNECTION_STATES)) {
+      assert.ok(copy.status[state]?.title, `${lang} missing ${state} title`)
+      assert.ok(copy.status[state]?.description, `${lang} missing ${state} desc`)
+    }
+  }
+  assert.ok(getSwasthyaAiCopy('tcy').tuluFallbackNotice.length > 0)
+  assert.equal((await diagnoseAiConnection({ online: false })).state, AI_CONNECTION_STATES.INTERNET_REQUIRED)
+  assert.equal((await diagnoseAiConnection({ online: true })).state, AI_CONNECTION_STATES.AI_SETUP_REQUIRED)
+})
+
+test('network connectivity probe transitions between online and offline based on actual cloud reachability', async () => {
+  const okMock = makeMockSupabase()
+  const ok = await verifyCloudConnectivity({ client: okMock.client, configured: true, retries: 0 })
+  assert.equal(ok, true)
+  assert.equal(getEffectiveOnline(), true)
+
+  const failMock = makeMockSupabase({ probeError: new Error('Failed to fetch') })
+  const bad = await verifyCloudConnectivity({ client: failMock.client, configured: true, retries: 0 })
+  assert.equal(bad, false)
+  assert.equal(getEffectiveOnline(), false)
+
+  reportCloudReachability(true)
+})
+
+test('offline CRUD saves atomically, coalesces edits, and syncs in strict dependency order on reconnect', async () => {
+  resetStores()
+  localStorage.setItem('sc_cached_profile', JSON.stringify({ userId: 'user-1' }))
+
+  const h = await saveHousehold({ headName: 'Sample Head', village: 'Cluster 1', address: 'Lane 1', members: 4 })
+  // Editing same household before sync must coalesce into 1 outbox entry
+  await saveHousehold({ ...h, members: 5 })
+
+  const p = await savePatient({ householdId: h.id, fullName: 'Sample Patient', age: 28, gender: 'Female', healthCategory: 'Pregnant Woman' })
+  const v = await saveVisit({ patientId: p.id, householdId: h.id, visitDate: '2026-12-05', visitType: 'Home Visit', observations: 'Normal', status: 'Completed' })
+  const vUnsyncedDelete = await saveVisit({ patientId: p.id, householdId: h.id, visitDate: '2026-12-05', visitType: 'Home Visit', observations: 'Temp', status: 'Completed' })
+  await deleteVisit(vUnsyncedDelete.id)
+  const f = await saveFollowUp({ patientId: p.id, householdId: h.id, visitId: v.id, scheduledDate: '2026-12-12', reason: 'Checkup', status: 'Pending' })
+
+  const outboxBefore = await listOutbox()
+  assert.deepEqual(
+    outboxBefore.map((i) => i.entityType),
+    ['households', 'patients', 'visits', 'followups']
+  )
+  assert.equal(outboxBefore.length, 4)
+
+  // Offline sync does not upload or drop outbox items
+  const mock = makeMockSupabase({ userId: 'user-1' })
+  const offlineRes = await syncNow({ client: mock.client, configured: true, online: false })
+  assert.equal(offlineRes.status, 'offline')
+  assert.equal((await listOutbox()).length, 4)
+
+  // Reconnect -> sync runs in dependency order with resolved remote IDs and onConflict
+  const syncRes = await syncNow({ client: mock.client, configured: true, online: true })
+  assert.equal(syncRes.status, 'ok')
+  assert.equal(syncRes.synced, 4)
+  assert.equal((await listOutbox()).length, 0)
+
+  assert.deepEqual(
+    mock.calls.map((c) => c.table),
+    ['households', 'patients', 'visits', 'followups']
+  )
+  assert.equal(mock.calls[0].opts.onConflict, 'created_by,local_id')
+  assert.equal(mock.calls[1].payload.household_id, 'remote-households-1')
+  assert.equal(mock.calls[2].payload.patient_id, 'remote-patients-2')
+  assert.equal(mock.calls[3].payload.visit_id, 'remote-visits-3')
+  assert.equal(f.id.length > 0, true)
+
+  // Deleting an already-synced visit queues a remote delete and confirms removal
+  await deleteVisit(v.id)
+  const delOutbox = await listOutbox()
+  assert.equal(delOutbox.length, 1)
+  assert.equal(delOutbox[0].operation, 'delete')
+  const delRes = await syncNow({ client: mock.client, configured: true, online: true })
+  assert.equal(delRes.synced, 1)
+  assert.equal((await listOutbox()).length, 0)
+})
+
+test('demo data isolation, retry/backoff, auth expiry, and inactive user blocking work safely', async () => {
+  resetStores()
+
+  // 1. Demo mode records must NEVER upload when an authenticated user logs in
+  localStorage.setItem('sc_session', JSON.stringify({ authMode: 'demo' }))
+  const demoH = await saveHousehold({ headName: 'Demo Family', village: 'Demo', address: 'Demo', members: 2 })
+  localStorage.removeItem('sc_session')
+  localStorage.setItem('sc_cached_profile', JSON.stringify({ userId: 'user-1' }))
+
+  const mock = makeMockSupabase({ userId: 'user-1' })
+  const resDemo = await syncNow({ client: mock.client, configured: true, online: true })
+  assert.equal(resDemo.synced, 0)
+  assert.equal(mock.calls.length, 0)
+  await removeOutboxItem(makeOutboxId('households', demoH.id))
+
+  // 2. Temporary network failure marks error with backoff and preserves outbox; force retry succeeds
+  let shouldFail = true
+  const flakyMock = makeMockSupabase({
+    userId: 'user-1',
+    failUpsertFor: () => shouldFail,
+  })
+  await saveHousehold({ headName: 'Flaky Family', village: 'V1', address: 'A1', members: 3 })
+  const failRes = await syncNow({ client: flakyMock.client, configured: true, online: true })
+  assert.equal(failRes.failed, 1)
+  const failedSummary = await getSyncSummary()
+  assert.equal(failedSummary.errorCount, 1)
+  assert.ok(failedSummary.items[0].nextRetryAt)
+
+  shouldFail = false
+  const retryRes = await syncNow({ force: true, client: flakyMock.client, configured: true, online: true })
+  assert.equal(retryRes.synced, 1)
+  assert.equal((await listOutbox()).length, 0)
+
+  // 3. Permanent auth expiry stops retrying without discarding outbox
+  const authFailMock = makeMockSupabase({ userId: 'user-1', authErrorOnUpsert: true })
+  await saveHousehold({ headName: 'Auth Family', village: 'V1', address: 'A1', members: 3 })
+  const authRes = await syncNow({ client: authFailMock.client, configured: true, online: true })
+  assert.equal(authRes.status, 'auth_required')
+  assert.equal(authRes.authExpired, true)
+  assert.equal((await getSyncSummary()).authRequiredCount, 1)
+
+  // 4. Inactive account cannot sync
+  const inactiveMock = makeMockSupabase({ userId: 'user-1', isActive: false })
+  const inactiveRes = await syncNow({ client: inactiveMock.client, configured: true, online: true })
+  assert.equal(inactiveRes.status, 'inactive_account')
+  assert.equal(inactiveRes.synced, 0)
+
+  assert.equal(computeBackoffMs(1), 2000)
+  assert.equal(isPermanentAuthError({ status: 401 }), true)
+  assert.equal(isNetworkOrTimeoutError({ message: 'Sync request timed out' }), true)
+  assert.deepEqual(SYNC_ENTITY_ORDER, ['households', 'patients', 'visits', 'followups'])
+})

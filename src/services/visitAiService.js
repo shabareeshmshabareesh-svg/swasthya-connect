@@ -7,6 +7,8 @@ const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 export const AI_CONNECTION_STATES = {
   AI_READY: 'AI_READY',
   AI_SETUP_REQUIRED: 'AI_SETUP_REQUIRED',
+  EDGE_FUNCTION_MISSING: 'EDGE_FUNCTION_MISSING',
+  AI_PROVIDER_MISSING: 'AI_PROVIDER_MISSING',
   SIGN_IN_REQUIRED: 'SIGN_IN_REQUIRED',
   INTERNET_REQUIRED: 'INTERNET_REQUIRED',
   AI_UNAVAILABLE: 'AI_UNAVAILABLE',
@@ -135,8 +137,11 @@ export async function extractVisitFromNote({ note, language = 'en', referenceDat
     if (httpStatus === 401) {
       throw new VisitAiError('SIGN_IN_REQUIRED', getSwasthyaAiText(language, 'status_sign_in_required_desc'))
     }
-    if (httpStatus === 404 || httpStatus === 503) {
-      throw new VisitAiError('AI_SETUP_REQUIRED', getSwasthyaAiText(language, 'status_setup_required_desc'))
+    if (httpStatus === 404) {
+      throw new VisitAiError('EDGE_FUNCTION_MISSING', getSwasthyaAiText(language, 'status_edge_missing_desc'))
+    }
+    if (httpStatus === 503) {
+      throw new VisitAiError('AI_PROVIDER_MISSING', getSwasthyaAiText(language, 'status_provider_missing_desc'))
     }
     throw new VisitAiError('AI_UNAVAILABLE', getSwasthyaAiText(language, 'status_unavailable_desc'))
   }

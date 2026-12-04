@@ -1,17 +1,54 @@
 import { useEffect, useState } from 'react'
 import { Wifi, WifiOff } from 'lucide-react'
 import { useLocale } from '../context/LocaleContext.jsx'
+import {
+  CONNECTIVITY_EVENT,
+  getEffectiveOnline,
+  reportCloudReachability,
+  verifyCloudConnectivity,
+} from '../services/networkStatus.js'
 
-// Uses the browser's real online/offline state.
+export { CONNECTIVITY_EVENT, getEffectiveOnline, reportCloudReachability }
+
 export function useOnline() {
-  const [online, setOnline] = useState(navigator.onLine)
+  const [online, setOnline] = useState(getEffectiveOnline)
+
   useEffect(() => {
-    const on = () => setOnline(true)
-    const off = () => setOnline(false)
-    window.addEventListener('online', on)
-    window.addEventListener('offline', off)
-    return () => { window.removeEventListener('online', on); window.removeEventListener('offline', off) }
+    const probeAndSync = () => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        reportCloudReachability(false)
+        setOnline(false)
+        return
+      }
+      verifyCloudConnectivity().then(() => {
+        setOnline(getEffectiveOnline())
+      })
+    }
+    const onOffline = () => {
+      reportCloudReachability(false)
+      setOnline(false)
+    }
+    const onReachability = () => setOnline(getEffectiveOnline())
+    const onVisibility = () => {
+      if (!document.hidden) probeAndSync()
+    }
+
+    probeAndSync()
+    window.addEventListener('online', probeAndSync)
+    window.addEventListener('offline', onOffline)
+    window.addEventListener('focus', probeAndSync)
+    document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener(CONNECTIVITY_EVENT, onReachability)
+
+    return () => {
+      window.removeEventListener('online', probeAndSync)
+      window.removeEventListener('offline', onOffline)
+      window.removeEventListener('focus', probeAndSync)
+      document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener(CONNECTIVITY_EVENT, onReachability)
+    }
   }, [])
+
   return online
 }
 
@@ -22,10 +59,13 @@ export default function ConnectionStatus() {
   return (
     <span
       role="status"
-      title={online ? 'Browser reports internet connectivity' : 'Browser reports no network connection (working offline with local IndexedDB)'}
-      className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ${online ? 'bg-accent-50 text-accent-600' : 'bg-amber-50 text-amber-700'}`}
+      title={online ? t('sync.online') : t('sync.offlineWorking')}
+      className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ${
+        online ? 'bg-brand-50 text-brand-800' : 'bg-amber-50 text-amber-800'
+      }`}
     >
-      <Icon size={14} aria-hidden /> {online ? t('common.online') : t('common.offline')}
+      <Icon size={14} aria-hidden />
+      <span>{online ? t('sync.online') : t('sync.offlineWorking')}</span>
     </span>
   )
 }

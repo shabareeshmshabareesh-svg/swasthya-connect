@@ -54,6 +54,21 @@ async function run(store, mode, fn) {
   })
 }
 
+export async function runMulti(stores, mode, fn) {
+  const db = await openDb()
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(stores, mode)
+    const storeMap = {}
+    stores.forEach((name) => {
+      storeMap[name] = tx.objectStore(name)
+    })
+    const result = fn(storeMap, tx)
+    tx.oncomplete = () => resolve(result)
+    tx.onerror = () => reject(tx.error)
+    tx.onabort = () => reject(tx.error)
+  })
+}
+
 export const getAll = (store) => run(store, 'readonly', (s) => s.getAll())
 export const getById = (store, id) => run(store, 'readonly', (s) => s.get(id))
 export const count = (store) => run(store, 'readonly', (s) => s.count())

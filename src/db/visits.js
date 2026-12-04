@@ -1,5 +1,5 @@
-import { getAll, getById, count, put, bulkPut } from './index.js'
-import { buildSyncMetadata, deleteWithOutbox, enqueueOutbox } from './syncOutbox.js'
+import { getAll, getById, count, bulkPut } from './index.js'
+import { buildSyncMetadata, deleteWithOutbox, enqueueOutbox, saveWithOutbox } from './syncOutbox.js'
 
 const STORE = 'visits'
 
@@ -50,8 +50,7 @@ export async function saveVisit(data) {
     updatedAt: now,
     ...buildSyncMetadata(existing, data),
   }
-  await put(STORE, record)
-  await enqueueOutbox({ entityType: 'visits', localId: record.id, operation: 'upsert' })
+  await saveWithOutbox(STORE, 'visits', record)
   return record
 }
 

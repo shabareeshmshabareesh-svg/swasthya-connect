@@ -1,5 +1,5 @@
-import { getAll, getById, count, put, bulkPut } from './index.js'
-import { buildSyncMetadata, deleteWithOutbox, enqueueOutbox } from './syncOutbox.js'
+import { getAll, getById, count, bulkPut } from './index.js'
+import { buildSyncMetadata, deleteWithOutbox, enqueueOutbox, saveWithOutbox } from './syncOutbox.js'
 
 const STORE = 'followups'
 
@@ -83,8 +83,7 @@ export async function saveFollowUp(data) {
     updatedAt: now,
     ...buildSyncMetadata(existing, data),
   }
-  await put(STORE, record)
-  await enqueueOutbox({ entityType: 'followups', localId: record.id, operation: 'upsert' })
+  await saveWithOutbox(STORE, 'followups', record)
   return normalizeFollowUp(record, today)
 }
 

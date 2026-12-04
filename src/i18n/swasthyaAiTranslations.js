@@ -25,6 +25,12 @@ export const SWASTHYA_AI_UI = {
     status_setup_required: 'AI Setup Required',
     status_setup_required_desc:
       'The cloud AI service is not configured yet. Ask your administrator to deploy the visit-extract Edge Function and set AI server secrets. You can still use Enter manually offline.',
+    status_edge_missing: 'AI Edge Function Not Deployed',
+    status_edge_missing_desc:
+      'The cloud AI assistant service is not deployed on the server yet. Please use Enter manually below to save this visit.',
+    status_provider_missing: 'AI Provider Configuration Missing',
+    status_provider_missing_desc:
+      'The cloud AI key is not configured on the server yet. Please use Enter manually below to save this visit.',
     status_sign_in_required: 'Sign-in Required',
     status_sign_in_required_desc:
       'You are using local demo mode. Sign in with a Supabase worker account to use cloud AI extraction. Manual entry works anytime.',
@@ -75,6 +81,12 @@ export const SWASTHYA_AI_UI = {
     status_setup_required: 'AI ಸೆಟಪ್ ಅಗತ್ಯವಿದೆ',
     status_setup_required_desc:
       'ಕ್ಲೌಡ್ AI ಸೇವೆ ಇನ್ನೂ ಸೆಟಪ್ ಆಗಿಲ್ಲ. ನಿರ್ವಾಹಕರು visit-extract Edge Function ಮತ್ತು AI ಕೀಗಳನ್ನು ಸೆಟ್ ಮಾಡಬೇಕು. ನೀವು ಕೈಯಾರೆ ದಾಖಲಿಸಬಹುದು.',
+    status_edge_missing: 'AI ಸೇವೆ ಇನ್ನೂ ನಿಯೋಜಿಸಲಾಗಿಲ್ಲ',
+    status_edge_missing_desc:
+      'ಕ್ಲೌಡ್ AI ಸೇವೆಯನ್ನು ಸರ್ವರ್‌ನಲ್ಲಿ ಇನ್ನೂ ನಿಯೋಜಿಸಲಾಗಿಲ್ಲ. ದಯವಿಟ್ಟು ಕೆಳಗಿನ "ಕೈಯಾರೆ ನಮೂದಿಸಿ" ಬಳಸಿ.',
+    status_provider_missing: 'AI ಪೂರೈಕೆದಾರರ ಸೆಟ್ಟಿಂಗ್ ಕಾಣೆಯಾಗಿದೆ',
+    status_provider_missing_desc:
+      'ಸರ್ವರ್‌ನಲ್ಲಿ AI ಕೀಲಿ ಇನ್ನೂ ಹೊಂದಿಸಿಲ್ಲ. ದಯವಿಟ್ಟು ಕೆಳಗಿನ "ಕೈಯಾರೆ ನಮೂದಿಸಿ" ಬಳಸಿ.',
     status_sign_in_required: 'ಸೈನ್-ಇನ್ ಅಗತ್ಯವಿದೆ',
     status_sign_in_required_desc:
       'ನೀವು ಸ್ಥಳೀಯ ಡೆಮೊ ಮೋಡ್‌ನಲ್ಲಿದ್ದೀರಿ. ಕ್ಲೌಡ್ AI ಗಾಗಿ Supabase ಖಾತೆಯಿಂದ ಸೈನ್ ಇನ್ ಆಗಿ. ಕೈಯಾರೆ ನಮೂದು ಯಾವಾಗಲೂ ಕೆಲಸ ಮಾಡುತ್ತದೆ.',
@@ -122,6 +134,10 @@ export const SWASTHYA_AI_UI = {
     status_ready_desc: 'ഇന്റർനെറ്റും ലോഗിനും ലഭ്യമാണ്.',
     status_setup_required: 'AI സജ്ജീകരണം ആവശ്യമാണ്',
     status_setup_required_desc: 'ക്ലൗഡ് AI ഇതുവരെ സജ്ജീകരിച്ചിട്ടില്ല. മാനുവൽ എൻട്രി ഉപയോഗിക്കാം.',
+    status_edge_missing: 'AI സേവനം വിന്യസിച്ചിട്ടില്ല',
+    status_edge_missing_desc: 'ക്ലൗഡ് AI സേവനം സർവറിൽ ഇതുവരെ ലഭ്യമല്ല. മാനുവൽ എൻട്രി ഉപയോഗിക്കുക.',
+    status_provider_missing: 'AI പ്രൊവൈഡർ ക്രമീകരണം ലഭ്യമല്ല',
+    status_provider_missing_desc: 'സർവറിൽ AI കീ ഇതുവരെ സജ്ജീകരിച്ചിട്ടില്ല. മാനുവൽ എൻട്രി ഉപയോഗിക്കുക.',
     status_sign_in_required: 'സൈൻ-ഇൻ ആവശ്യമാണ്',
     status_sign_in_required_desc: 'ക്ലൗഡ് AI ഉപയോഗിക്കാൻ Supabase അക്കൗണ്ടിൽ ലോഗിൻ ചെയ്യുക.',
     status_internet_required: 'ഇന്റർനെറ്റ് ആവശ്യമാണ്',
@@ -161,6 +177,10 @@ export const SWASTHYA_AI_UI = {
     status_ready_desc: 'இணையம் மற்றும் உள்நுழைவு செயலில் உள்ளது.',
     status_setup_required: 'AI அமைப்பு தேவை',
     status_setup_required_desc: 'கிளவுட் AI இன்னும் அமைக்கப்படவில்லை. கைமுறை பதிவைப் பயன்படுத்தலாம்.',
+    status_edge_missing: 'AI சேவை இன்னும் நிறுவப்படவில்லை',
+    status_edge_missing_desc: 'கிளவுட் AI சேவை சர்வரில் இன்னும் நிறுவப்படவில்லை. கைமுறை பதிவைப் பயன்படுத்தவும்.',
+    status_provider_missing: 'AI வழங்குநர் அமைப்பு இல்லை',
+    status_provider_missing_desc: 'சர்வரில் AI விசை இன்னும் அமைக்கப்படவில்லை. கைமுறை பதிவைப் பயன்படுத்தவும்.',
     status_sign_in_required: 'உள்நுழைவு தேவை',
     status_sign_in_required_desc: 'கிளவுட் AI-க்கு Supabase கணக்கில் உள்நுழையவும்.',
     status_internet_required: 'இணையம் தேவை',
@@ -200,6 +220,10 @@ export const SWASTHYA_AI_UI = {
     status_ready_desc: 'ఇంటర్నెట్ మరియు లాగిన్ అందుబాటులో ఉన్నాయి.',
     status_setup_required: 'AI సెటప్ అవసరం',
     status_setup_required_desc: 'క్లౌడ్ AI ఇంకా సెటప్ కాలేదు. మాన్యువల్ ఎంట్రీ ఉపయోగించండి.',
+    status_edge_missing: 'AI సేవ ఇంకా డిప్లాయ్ కాలేదు',
+    status_edge_missing_desc: 'క్లౌడ్ AI సేవ సర్వర్‌లో ఇంకా అందుబాటులో లేదు. మాన్యువల్ ఎంట్రీ ఉపయోగించండి.',
+    status_provider_missing: 'AI ప్రొవైడర్ సెట్టింగ్ లేదు',
+    status_provider_missing_desc: 'సర్వర్‌లో AI కీ ఇంకా సెటప్ కాలేదు. మాన్యువల్ ఎంట్రీ ఉపయోగించండి.',
     status_sign_in_required: 'సైన్-ఇన్ అవసరం',
     status_sign_in_required_desc: 'క్లౌడ్ AI కోసం Supabase ఖాతాతో సైన్ ఇన్ అవ్వండి.',
     status_internet_required: 'ఇంటర్నెట్ అవసరం',
@@ -227,14 +251,48 @@ export function getSwasthyaAiText(language, key) {
   return dict[key] ?? SWASTHYA_AI_UI.en[key] ?? key
 }
 
+const EXTRA_LABELS = {
+  en: {
+    hideGuide: 'Hide guide',
+    showGuide: 'Show guide',
+    useDemoLabel: 'Try sample note',
+    checkStatusLabel: 'Check connection',
+  },
+  kn: {
+    hideGuide: 'ಮಾರ್ಗದರ್ಶಿ ಮರೆಮಾಡಿ',
+    showGuide: 'ಮಾರ್ಗದರ್ಶಿ ತೋರಿಸಿ',
+    useDemoLabel: 'ನಮೂನೆ ಗಮನಿಕೆ ಪ್ರಯತ್ನಿಸಿ',
+    checkStatusLabel: 'ಸಂಪರ್ಕ ಪರಿಶೀಲಿಸಿ',
+  },
+  ml: {
+    hideGuide: 'സഹായി മറയ്ക്കുക',
+    showGuide: 'സഹായി കാണിക്കുക',
+    useDemoLabel: 'മാതൃകാ കുറിപ്പ് പരീക്ഷിക്കുക',
+    checkStatusLabel: 'കണക്ഷൻ പരിശോധിക്കുക',
+  },
+  ta: {
+    hideGuide: 'வழிகாட்டியை மறை',
+    showGuide: 'வழிகாட்டியைக் காட்டு',
+    useDemoLabel: 'மாதிரி குறிப்பை முயற்சிக்கவும்',
+    checkStatusLabel: 'இணைப்பைச் சரிபார்க்கவும்',
+  },
+  te: {
+    hideGuide: 'మార్గదర్శిని దాచు',
+    showGuide: 'మార్గదర్శిని చూపు',
+    useDemoLabel: 'నమూనా గమనికను ప్రయత్నించండి',
+    checkStatusLabel: 'కనెక్షన్ తనిఖీ చేయండి',
+  },
+}
+
 export function getSwasthyaAiCopy(language) {
   const t = (key) => getSwasthyaAiText(language, key)
+  const extra = EXTRA_LABELS[language] || EXTRA_LABELS.en
   const rawDemoNote = t('demoSpokenText').replace(/^["“]|["”]$/g, '')
   return {
     introTitle: t('introTitle'),
     introSubtitle: t('introSubtitle'),
-    hideGuide: language === 'kn' ? 'ಮಾರ್ಗದರ್ಶಿ ಮರೆಮಾಡಿ' : 'Hide guide',
-    showGuide: language === 'kn' ? 'ಮಾರ್ಗದರ್ಶಿ ತೋರಿಸಿ' : 'Show guide',
+    hideGuide: extra.hideGuide,
+    showGuide: extra.showGuide,
     tuluFallbackNotice:
       language === 'tcy'
         ? 'Tulu UI translations for this guide fall back to English. Manual entry works in any script.'
@@ -250,8 +308,8 @@ export function getSwasthyaAiCopy(language) {
     demoTitle: t('demoTitle'),
     demoNote: rawDemoNote,
     demoResultHint: `${t('demoStructuredLabel')} ${t('demoStructuredText')}`,
-    useDemoLabel: 'Try sample note',
-    checkStatusLabel: 'Check connection',
+    useDemoLabel: extra.useDemoLabel,
+    checkStatusLabel: extra.checkStatusLabel,
     safetyNote: t('safetyReminder'),
     step1Title: t('stepDescribeTitle'),
     processButton: t('processBtn'),
@@ -267,6 +325,14 @@ export function getSwasthyaAiCopy(language) {
       AI_SETUP_REQUIRED: {
         title: t('status_setup_required'),
         description: t('status_setup_required_desc'),
+      },
+      EDGE_FUNCTION_MISSING: {
+        title: t('status_edge_missing'),
+        description: t('status_edge_missing_desc'),
+      },
+      AI_PROVIDER_MISSING: {
+        title: t('status_provider_missing'),
+        description: t('status_provider_missing_desc'),
       },
       SIGN_IN_REQUIRED: {
         title: t('status_sign_in_required'),
