@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'v1'
+const CACHE_VERSION = 'v2'
 const CACHE_PREFIX = 'swasthya-connect-shell-'
 const CACHE_NAME = `${CACHE_PREFIX}${CACHE_VERSION}`
 
@@ -58,9 +58,21 @@ self.addEventListener('activate', (event) => {
   )
 })
 
-function isStaticAssetRequest(request, url) {
+function isImmutableBuiltAsset(url) {
+  return (
+    url.pathname.startsWith('/assets/') ||
+    url.pathname.startsWith('/icons/') ||
+    url.pathname === '/manifest.webmanifest'
+  )
+}
+
+function isDevOrDynamicAppAsset(request, url) {
   if (STATIC_DESTINATIONS.has(request.destination)) return true
-  return url.pathname.startsWith('/assets/') || url.pathname.startsWith('/icons/')
+  return (
+    url.pathname.startsWith('/src/') ||
+    url.pathname.startsWith('/@') ||
+    url.pathname.startsWith('/node_modules/')
+  )
 }
 
 self.addEventListener('fetch', (event) => {
@@ -68,10 +80,12 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return
 
   const url = new URL(request.url)
+  // Never cache cross-origin requests (e.g. Supabase Auth/REST/Edge Functions) or local /api/ routes.
   if (url.origin !== self.location.origin) return
   if (url.pathname.startsWith('/api/')) return
 
-  // Navigation requests: network-first, fall back to cached app shell.
+  // SPA navigation requests (/dashboard, /households, /patients, /follow-ups, etc.):
+  // network-first, falling back to cached /index.html app shell.
   if (request.mode === 'navigate') {
     event.respondWith(
       (async () => {
@@ -88,7 +102,8 @@ self.addEventListener('fetch', (event) => {
           return networkRes
         } catch {
           const cached =
-            (await caches.match('/index.html')) || (await caches.match('/'))
+            (await caches.match('/index.html', { ignoreSearch: true })) ||
+            (await caches.match('/', { ignoreSearch: true }))
           if (cached) return cached
           return new Response(
             '<!doctype html><html><body style="font-family:sans-serif;padding:2rem;color:#0b3326"><h1>Swasthya Connect is offline</h1><p>Please connect to the internet once to cache the application shell.</p></body></html>',
@@ -100,8 +115,8 @@ self.addEventListener('fetch', (event) => {
     return
   }
 
-  // Static app shell assets only (never cache patient/household API data in Cache Storage).
-  if (isStaticAssetRequest(request, url)) {
+  // Production hashed static assets & icons: cache-first (never clinical/API data).
+  if (isImmutableBuiltAsset(url)) {
     event.respondWith(
       (async () => {
         const cached = await caches.match(request)
@@ -118,6 +133,31 @@ self.addEventListener('fetch', (event) => {
           }
           return networkRes
         } catch {
+          return new Response('', { status: 504, statusText: 'Offline' })
+        }
+      })()
+    )
+    return
+  }
+
+  // Dev Vite modules / dynamic scripts: network-first so HMR stays fresh, with offline cache fallback.
+  if (isDevOrDynamicAppAsset(request, url)) {
+    event.respondWith(
+      (async () => {
+        try {
+          const networkRes = await fetch(request)
+          if (networkRes && networkRes.ok) {
+            try {
+              const cache = await caches.open(CACHE_NAME)
+              await cache.put(request, networkRes.clone())
+            } catch {
+              // Ignore cache write failures.
+            }
+          }
+          return networkRes
+        } catch {
+          const cached = await caches.match(request)
+          if (cached) return cached
           return new Response('', { status: 504, statusText: 'Offline' })
         }
       })()

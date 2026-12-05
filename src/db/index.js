@@ -1,7 +1,7 @@
 // Minimal promise wrapper around IndexedDB (no dependencies).
 // To add a store: bump DB_VERSION and create it in onupgradeneeded.
 const DB_NAME = 'swasthya-connect'
-const DB_VERSION = 5
+const DB_VERSION = 6
 
 let dbPromise
 function openDb() {
@@ -34,6 +34,10 @@ function openDb() {
           const outbox = db.createObjectStore('syncOutbox', { keyPath: 'id' })
           outbox.createIndex('entityType', 'entityType', { unique: false })
           outbox.createIndex('status', 'status', { unique: false })
+        }
+        if (!db.objectStoreNames.contains('guidelines')) {
+          const guidelines = db.createObjectStore('guidelines', { keyPath: 'id' })
+          guidelines.createIndex('status', 'status', { unique: false })
         }
       }
       req.onsuccess = () => resolve(req.result)

@@ -229,14 +229,96 @@ async function buildRemotePayload(client, entityType, record, userId) {
   throw new Error(`Unknown entity type: ${entityType}`)
 }
 
-async function checkServerConflict(client, entityType, record) {
-  if (!record.remoteId || !record.lastSyncedAt) return false
+export const CONFLICT_FIELDS_BY_ENTITY = {
+  households: ['headName', 'village', 'address', 'members', 'phone', 'notes'],
+  patients: ['fullName', 'age', 'gender', 'phoneNumber', 'dateOfBirth', 'healthCategory', 'address', 'notes'],
+  visits: ['visitDate', 'visitType', 'observations', 'actionTaken', 'followUpDate', 'status'],
+  followups: ['scheduledDate', 'reason', 'notes', 'status', 'completedDate'],
+}
+
+export function mapRemoteToLocal(entityType, remoteRow) {
+  if (!remoteRow) return {}
+  if (entityType === 'households') {
+    return {
+      headName: remoteRow.head_name ?? '',
+      village: remoteRow.village_name ?? '',
+      address: remoteRow.address ?? '',
+      members: Number(remoteRow.members) || 1,
+      phone: remoteRow.phone ?? '',
+      notes: remoteRow.notes ?? '',
+    }
+  }
+  if (entityType === 'patients') {
+    return {
+      fullName: remoteRow.full_name ?? '',
+      age: remoteRow.age ?? '',
+      gender: remoteRow.gender ?? '',
+      phoneNumber: remoteRow.phone_number ?? '',
+      dateOfBirth: remoteRow.date_of_birth ?? '',
+      healthCategory: remoteRow.health_category ?? '',
+      address: remoteRow.address ?? '',
+      notes: remoteRow.notes ?? '',
+    }
+  }
+  if (entityType === 'visits') {
+    return {
+      visitDate: remoteRow.visit_date ?? '',
+      visitType: remoteRow.visit_type ?? '',
+      observations: remoteRow.observations ?? '',
+      actionTaken: remoteRow.action_taken ?? '',
+      followUpDate: remoteRow.follow_up_date ?? '',
+      status: remoteRow.status ?? '',
+    }
+  }
+  if (entityType === 'followups') {
+    return {
+      scheduledDate: remoteRow.due_date ?? '',
+      reason: remoteRow.reason ?? '',
+      notes: remoteRow.notes ?? '',
+      status: remoteRow.status ?? '',
+      completedDate: remoteRow.completed_date ?? '',
+    }
+  }
+  return {}
+}
+
+export function computeConflictingFields(entityType, localRecord, remoteMapped) {
+  const fields = CONFLICT_FIELDS_BY_ENTITY[entityType] || []
+  const conflicts = []
+  for (const field of fields) {
+    const localVal = localRecord?.[field] ?? ''
+    const remoteVal = remoteMapped?.[field] ?? ''
+    if (String(localVal) !== String(remoteVal)) {
+      conflicts.push({
+        field,
+        localValue: localVal,
+        remoteValue: remoteVal,
+      })
+    }
+  }
+  return conflicts
+}
+
+async function fetchServerConflict(client, entityType, record) {
+  if (!record.remoteId || !record.lastSyncedAt) return null
   const { data, error } = await withTimeout(
-    client.from(entityType).select('updated_at').eq('id', record.remoteId).maybeSingle()
+    client.from(entityType).select('*').eq('id', record.remoteId).maybeSingle()
   )
 
-  if (error || !data?.updated_at) return false
-  return new Date(data.updated_at).getTime() > new Date(record.lastSyncedAt).getTime()
+  if (error || !data?.updated_at) return null
+  if (new Date(data.updated_at).getTime() <= new Date(record.lastSyncedAt).getTime()) {
+    return null
+  }
+
+  const remoteSnapshot = mapRemoteToLocal(entityType, data)
+  const conflictingFields = computeConflictingFields(entityType, record, remoteSnapshot)
+  if (conflictingFields.length === 0) return null
+
+  return {
+    remoteUpdatedAt: data.updated_at,
+    remoteSnapshot,
+    conflictingFields,
+  }
 }
 
 export async function syncNow({
@@ -467,18 +549,19 @@ export async function syncNow({
           }
 
           if (!force) {
-            const hasConflict = await checkServerConflict(client, entityType, localRecord)
-            if (hasConflict) {
+            const conflict = await fetchServerConflict(client, entityType, localRecord)
+            if (conflict) {
               conflicts += 1
               await put(entityType, {
                 ...localRecord,
                 syncStatus: 'conflict',
-                syncError: 'Server record was updated more recently.',
+                syncError: `Conflict in ${conflict.conflictingFields.map((c) => c.field).join(', ')}.`,
               })
               await updateOutboxItem({
                 ...item,
                 status: 'conflict',
-                lastError: 'Server record was updated more recently. Review on Sync page.',
+                lastError: `Server record updated more recently (${conflict.conflictingFields.length} field difference${conflict.conflictingFields.length === 1 ? '' : 's'}). Review required.`,
+                conflictData: conflict,
               })
               continue
             }
@@ -583,6 +666,68 @@ export async function syncNow({
     inFlightSync = null
     emitSyncProgress(false)
   }
+}
+
+/**
+ * Resolves a conflicted outbox item using 'keep_local', 'keep_server', or 'merge'.
+ * 'keep_server' writes directly to IndexedDB and removes the outbox item without
+ * re-enqueueing an upload (preventing sync loops).
+ */
+export async function resolveSyncConflict(
+  outboxId,
+  { strategy, resolvedFields = {}, client = supabase, configured = isSupabaseConfigured, online } = {}
+) {
+  const outbox = await listOutbox()
+  const item = outbox.find((i) => i.id === outboxId)
+  if (!item) {
+    return { status: 'not_found', message: 'Conflict item no longer exists in queue.' }
+  }
+
+  if (strategy === 'keep_local') {
+    return syncNow({ force: true, onlyOutboxId: outboxId, client, configured, online })
+  }
+
+  const localRecord = await getById(item.entityType, item.localId)
+  if (!localRecord) {
+    await removeOutboxItem(outboxId)
+    return { status: 'ok', message: 'Local record missing; removed stale queue entry.' }
+  }
+
+  if (strategy === 'keep_server') {
+    const remoteSnapshot = item.conflictData?.remoteSnapshot
+    if (!remoteSnapshot) {
+      throw new Error('Server snapshot is unavailable for Keep Server resolution.')
+    }
+    await put(item.entityType, {
+      ...localRecord,
+      ...remoteSnapshot,
+      lastSyncedAt: item.conflictData?.remoteUpdatedAt || new Date().toISOString(),
+      pendingSync: false,
+      syncStatus: 'synced',
+      syncError: null,
+    })
+    await removeOutboxItem(outboxId)
+    notifySyncUpdated()
+    return { status: 'ok', resolved: 'keep_server', message: 'Kept server version locally.' }
+  }
+
+  if (strategy === 'merge') {
+    const remoteSnapshot = item.conflictData?.remoteSnapshot || {}
+    const mergedPatch = {}
+    for (const [field, choice] of Object.entries(resolvedFields)) {
+      mergedPatch[field] = choice === 'server' ? remoteSnapshot[field] : localRecord[field]
+    }
+    await put(item.entityType, {
+      ...localRecord,
+      ...mergedPatch,
+      pendingSync: true,
+      syncStatus: 'pending',
+      syncError: null,
+    })
+    return syncNow({ force: true, onlyOutboxId: outboxId, client, configured, online })
+  }
+
+  throw new Error(`Unsupported conflict resolution strategy: ${strategy}`)
 }
 
 export function startAutoSync() {

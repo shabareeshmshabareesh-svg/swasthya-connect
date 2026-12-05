@@ -38,6 +38,15 @@ export function parseRelativeOrIsoDate(text) {
   return ''
 }
 
+export function findMatchingHouseholds(households = [], text = '') {
+  const q = clean(text).toLowerCase()
+  if (!q || !Array.isArray(households) || !households.length) return []
+  return households.filter((item) => {
+    const val = clean(item.headName).toLowerCase()
+    return val.length >= 2 && (q.includes(val) || val === q)
+  })
+}
+
 function matchSingleByName(items, nameGetter, text) {
   const q = clean(text).toLowerCase()
   if (!q || !Array.isArray(items) || !items.length) return null
@@ -46,6 +55,82 @@ function matchSingleByName(items, nameGetter, text) {
     return val.length >= 2 && (q.includes(val) || val === q)
   })
   return matches.length === 1 ? matches[0] : null
+}
+
+export function normalizePatientName(name) {
+  return clean(name).toLowerCase()
+}
+
+export function normalizePhoneDigits(phone) {
+  return String(phone || '').replace(/\D/g, '')
+}
+
+/**
+ * Finds possible duplicate or matching existing patients in IndexedDB.
+ * Uses normalized name, householdId, phoneNumber, and age without guessing.
+ */
+export function findMatchingPatients(candidate, existingPatients = []) {
+  if (!candidate || !Array.isArray(existingPatients) || existingPatients.length === 0) {
+    return []
+  }
+
+  const candName = normalizePatientName(candidate.fullName)
+  const candPhone = normalizePhoneDigits(candidate.phoneNumber)
+  const candHouseholdId = candidate.householdId || ''
+  const candAge =
+    candidate.age !== '' && candidate.age !== undefined && !Number.isNaN(Number(candidate.age))
+      ? Number(candidate.age)
+      : null
+
+  const results = []
+
+  for (const p of existingPatients) {
+    if (!p || (candidate.id && p.id === candidate.id)) continue
+
+    let score = 0
+    const reasons = []
+
+    const pName = normalizePatientName(p.fullName)
+    if (candName && pName) {
+      if (candName === pName) {
+        score += 45
+        reasons.push('Exact name match')
+      } else if (candName.length >= 3 && (pName.includes(candName) || candName.includes(pName))) {
+        score += 25
+        reasons.push('Similar name')
+      }
+    }
+
+    const pPhone = normalizePhoneDigits(p.phoneNumber)
+    if (candPhone.length === 10 && pPhone.length === 10 && candPhone === pPhone) {
+      score += 45
+      reasons.push('Same phone number')
+    }
+
+    if (candHouseholdId && p.householdId && candHouseholdId === p.householdId) {
+      score += 25
+      reasons.push('Same household')
+    }
+
+    if (candAge !== null && p.age !== undefined && !Number.isNaN(Number(p.age))) {
+      if (Math.abs(candAge - Number(p.age)) <= 1) {
+        score += 15
+        reasons.push('Similar age')
+      }
+    }
+
+    // Require at least name or phone match so unrelated household members aren't flagged solely by household+age
+    const hasIdentitySignal =
+      reasons.includes('Exact name match') ||
+      reasons.includes('Similar name') ||
+      reasons.includes('Same phone number')
+
+    if (hasIdentitySignal && score >= 40) {
+      results.push({ patient: p, score, reasons })
+    }
+  }
+
+  return results.sort((a, b) => b.score - a.score)
 }
 
 // ============================================================================
@@ -59,9 +144,9 @@ export function parsePatientSpeech(rawText, households = []) {
   const out = {}
   const lower = text.toLowerCase()
 
-  // Name
+  // Name (English + Kannada/Indic combining marks support)
   const nameMatch = text.match(
-    /(?:patient(?:\s+name)?(?:\s+is)?|register(?:\s+patient)?|name(?:\s+is)?|for)\s+([\p{L}]+(?:\s+[\p{L}]+)?)(?=\s+(?:age|aged|years?|yrs?|male|female|pregnant|from|in|household)\b|[.,;]|$)/iu
+    /(?:patient(?:\s+name)?(?:\s+is)?|register(?:\s+patient)?|name(?:\s+is)?|for|ರೋಗಿಯ\s+ಹೆಸರು|ಹೆಸರು)\s+([\p{L}\p{M}]+(?:\s+[\p{L}\p{M}]+)?)(?=\s+(?:\d+\b|age|aged|years?|yrs?|male|female|pregnant|from|in|household|ವರ್ಷ|ಮಹಿಳೆ|ಪುರುಷ)\b|\s+\d|[.,;]|$)/iu
   )
   if (nameMatch) {
     const candidate = clean(nameMatch[1])
@@ -69,7 +154,7 @@ export function parsePatientSpeech(rawText, households = []) {
   }
 
   // Age
-  const ageMatch = lower.match(/\b(?:age(?:d)?\s*(?:is)?\s*)?(\d{1,3})\s*(?:years?(?:\s+old)?|yrs?|ವರ್ಷ|വയസ്സ്|வயது|సంవత్సరాల)\b/u)
+  const ageMatch = lower.match(/\b(?:age(?:d)?\s*(?:is)?\s*)?(\d{1,3})\s*(?:years?(?:\s+old)?|yrs?|ವರ್ಷ|വയസ്സ്|வயது|సంవత్సరాల)(?=\s|$|[.,;])/u)
     || lower.match(/\bage\s*(?:is)?\s*(\d{1,3})\b/)
   if (ageMatch) {
     const age = Number(ageMatch[1])
@@ -88,17 +173,17 @@ export function parsePatientSpeech(rawText, households = []) {
   // Health category
   if (/\b(?:pregnant|pregnancy|antenatal|anc)\b|ಗರ್ಭಿಣಿ|ഗർഭിണി|கர்ப்பிணி|గర్భిణీ/u.test(lower)) {
     out.healthCategory = 'Pregnant Woman'
-  } else if (/\b(?:lactating|breastfeeding|postnatal|pnc)\b/i.test(lower)) {
+  } else if (/\b(?:lactating|breastfeeding|postnatal|pnc)\b|ಬಾಣಂತಿ|ಹಾಲುಣಿಸುವ/u.test(lower)) {
     out.healthCategory = 'Lactating Mother'
   } else if (/\b(?:newborn|infant|neonate)\b|ನವಜಾತ|നവജാത|பிறந்த|నవజాత/u.test(lower)) {
     out.healthCategory = 'Newborn / Infant'
-  } else if (/\b(?:child|toddler)\b/i.test(lower)) {
+  } else if (/\b(?:child|toddler)\b|ಮಗು|ಮಕ್ಕಳು/u.test(lower)) {
     out.healthCategory = 'Child (1–5 yrs)'
-  } else if (/\b(?:elderly|senior|old\s+age)\b/i.test(lower)) {
+  } else if (/\b(?:elderly|senior|old\s+age)\b|ಹಿರಿಯ|ವೃದ್ಧ/u.test(lower)) {
     out.healthCategory = 'Elderly'
-  } else if (/\b(?:chronic|diabetes|hypertension|bp|asthma|tb)\b/i.test(lower)) {
+  } else if (/\b(?:chronic|diabetes|hypertension|bp|asthma|tb)\b|ದೀರ್ಘಕಾಲೀನ|ಮಧುಮೇಹ|ರಕ್ತದೊತ್ತಡ/u.test(lower)) {
     out.healthCategory = 'Chronic Illness'
-  } else if (/\bgeneral\b/i.test(lower)) {
+  } else if (/\bgeneral\b|ಸಾಮಾನ್ಯ/u.test(lower)) {
     out.healthCategory = 'General'
   }
 

@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Plus, Search, Pencil, Trash2, Home, Phone, MapPin, Users, Mic, FileEdit } from 'lucide-react'
+import { Plus, Search, Pencil, Trash2, Home, Phone, MapPin, Users, Mic, FileEdit, History } from 'lucide-react'
 import Modal from '../components/Modal.jsx'
 import HouseholdForm from '../components/HouseholdForm.jsx'
 import HouseholdVoiceForm from '../components/HouseholdVoiceForm.jsx'
 import { listHouseholds, saveHousehold, deleteHousehold, seedSampleHouseholds } from '../db/households.js'
+import { getHouseholdHistory } from '../services/ashaWorkflowService.js'
 import { useLocale } from '../context/LocaleContext.jsx'
 import { getHouseholdVoiceText } from '../i18n/householdVoiceTranslations.js'
 
@@ -18,6 +19,7 @@ export default function Households() {
   const [editing, setEditing] = useState(null) // null = closed, {} = new, record = edit
   const [modalMode, setModalMode] = useState('voice') // 'voice' | 'manual'
   const [voiceDraft, setVoiceDraft] = useState(EMPTY_DRAFT)
+  const [historyData, setHistoryData] = useState(null)
   const [confirmId, setConfirmId] = useState(null)
 
   const load = useCallback(async () => {
@@ -111,6 +113,7 @@ export default function Households() {
                 </div>
               ) : (
                 <div className="flex gap-1">
+                  <button onClick={async () => setHistoryData(await getHouseholdHistory(h.id))} aria-label={`History ${h.headName}`} title="View history" className="rounded-lg p-2 text-slate-500 hover:bg-brand-50 hover:text-brand-700"><History size={17} /></button>
                   <button onClick={() => setEditing(h)} aria-label={`Edit ${h.headName}`} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><Pencil size={17} /></button>
                   <button onClick={() => setConfirmId(h.id)} aria-label={`Delete ${h.headName}`} className="rounded-lg p-2 text-slate-500 hover:bg-red-50 hover:text-red-600"><Trash2 size={17} /></button>
                 </div>
@@ -118,6 +121,79 @@ export default function Households() {
             </li>
           ))}
         </ul>
+      )}
+
+      {historyData && (
+        <Modal title={`Household History — ${historyData.household.headName}`} onClose={() => setHistoryData(null)}>
+          <div className="space-y-4 text-xs">
+            <div className="rounded-xl bg-slate-50 p-3.5">
+              <p className="font-semibold text-slate-900">
+                {historyData.household.headName} · {historyData.household.village}
+              </p>
+              <p className="mt-1 text-slate-600">
+                {historyData.household.address || 'No address'} · {historyData.household.members} members
+                {historyData.household.phone ? ` · ${historyData.household.phone}` : ''}
+              </p>
+            </div>
+
+            <div>
+              <h3 className="mb-1.5 font-semibold text-slate-900">
+                Registered Members ({historyData.members.length})
+              </h3>
+              {historyData.members.length === 0 ? (
+                <p className="text-slate-500">No patients registered in this household yet.</p>
+              ) : (
+                <ul className="divide-y divide-slate-100 rounded-xl border border-slate-200">
+                  {historyData.members.map((m) => (
+                    <li key={m.id} className="flex justify-between p-2.5">
+                      <span className="font-semibold text-slate-800">{m.fullName} ({m.age} yrs, {m.gender})</span>
+                      <span className="text-brand-700">{m.healthCategory}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            <div>
+              <h3 className="mb-1.5 font-semibold text-slate-900">
+                Visit History ({historyData.visits.length})
+              </h3>
+              {historyData.visits.length === 0 ? (
+                <p className="text-slate-500">No visits recorded for this household yet.</p>
+              ) : (
+                <ul className="divide-y divide-slate-100 rounded-xl border border-slate-200">
+                  {historyData.visits.map((v) => (
+                    <li key={v.id} className="p-2.5">
+                      <div className="flex justify-between font-semibold text-slate-800">
+                        <span>{v.visitDate} · {v.visitType}</span>
+                        <span>{v.status}</span>
+                      </div>
+                      {v.observations && <p className="mt-1 text-slate-600">{v.observations}</p>}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            <div>
+              <h3 className="mb-1.5 font-semibold text-slate-900">
+                Follow-ups ({historyData.followUps.length})
+              </h3>
+              {historyData.followUps.length === 0 ? (
+                <p className="text-slate-500">No follow-ups linked to this household yet.</p>
+              ) : (
+                <ul className="divide-y divide-slate-100 rounded-xl border border-slate-200">
+                  {historyData.followUps.map((f) => (
+                    <li key={f.id} className="flex justify-between p-2.5">
+                      <span>{f.reason || 'Follow-up'} · {f.scheduledDate}</span>
+                      <span className="font-semibold text-slate-800">{f.status}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+        </Modal>
       )}
 
       {editing && (

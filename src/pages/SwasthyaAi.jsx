@@ -24,6 +24,7 @@ import { LANGUAGES } from '../i18n/regions.js'
 import { useOnline } from '../components/ConnectionStatus.jsx'
 import FormField from '../components/FormField.jsx'
 import GovernmentBenefitsChat from '../components/GovernmentBenefitsChat.jsx'
+import GuidelineAssistant from '../components/GuidelineAssistant.jsx'
 import { useSpeechInput } from '../hooks/useSpeechInput.js'
 import { extractVisitFromNote, diagnoseAiConnection, AI_CONNECTION_STATES } from '../services/visitAiService.js'
 import { getSwasthyaAiCopy } from '../i18n/swasthyaAiTranslations.js'
@@ -283,7 +284,9 @@ export default function SwasthyaAi() {
           <p className="text-sm text-slate-500">
             {mode === 'field'
               ? aiCopy.introSubtitle
-              : 'Swasthya Sahayak — Your Personal Government Benefits Assistant'}
+              : mode === 'guidelines'
+                ? 'Approved MoHFW / NHM Guideline Assistant (RAG with Verified Source Citations)'
+                : 'Swasthya Sahayak — Your Personal Government Benefits Assistant'}
           </p>
         </div>
 
@@ -325,6 +328,20 @@ export default function SwasthyaAi() {
         <button
           type="button"
           role="tab"
+          aria-selected={mode === 'guidelines'}
+          onClick={() => setMode('guidelines')}
+          className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition ${
+            mode === 'guidelines'
+              ? 'bg-brand-700 text-white'
+              : 'text-slate-600 hover:bg-slate-50'
+          }`}
+        >
+          <BookOpen size={16} aria-hidden />
+          <span>Guideline Assistant (RAG)</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
           aria-selected={mode === 'sahayak'}
           onClick={() => setMode('sahayak')}
           className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition ${
@@ -338,7 +355,9 @@ export default function SwasthyaAi() {
         </button>
       </div>
 
-      {mode === 'sahayak' ? (
+      {mode === 'guidelines' ? (
+        <GuidelineAssistant />
+      ) : mode === 'sahayak' ? (
         <GovernmentBenefitsChat />
       ) : (
         <>

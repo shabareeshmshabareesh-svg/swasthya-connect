@@ -13,7 +13,8 @@ import FollowUps from './pages/FollowUps.jsx'
 import SwasthyaAi from './pages/SwasthyaAi.jsx'
 import Settings from './pages/Settings.jsx'
 import SyncPage from './pages/SyncPage.jsx'
-import Placeholder from './pages/Placeholder.jsx'
+import WorkersPage from './pages/WorkersPage.jsx'
+import ReportsPage from './pages/ReportsPage.jsx'
 
 function Protected({ children }) {
   const { user, loading } = useAuth()
@@ -31,7 +32,10 @@ function Dashboard() {
   return user.role === 'supervisor' ? <SupervisorDashboard /> : <AshaDashboard />
 }
 
-const SUPERVISOR_ROUTES = ['workers', 'reports']
+function RequireSupervisor({ children }) {
+  const { user } = useAuth()
+  return user?.role === 'supervisor' ? children : <Navigate to="/dashboard" replace />
+}
 
 export default function App() {
   return (
@@ -47,9 +51,8 @@ export default function App() {
         <Route path="/swasthya-ai" element={<SwasthyaAi />} />
         <Route path="/sync" element={<SyncPage />} />
         <Route path="/settings" element={<Settings />} />
-        {SUPERVISOR_ROUTES.map((p) => (
-          <Route key={p} path={`/${p}`} element={<Placeholder />} />
-        ))}
+        <Route path="/workers" element={<RequireSupervisor><WorkersPage /></RequireSupervisor>} />
+        <Route path="/reports" element={<RequireSupervisor><ReportsPage /></RequireSupervisor>} />
       </Route>
       <Route path="*" element={<Navigate to="/dashboard" replace />} />
     </Routes>

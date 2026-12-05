@@ -31,6 +31,7 @@ import {
 import { listPatients } from '../db/patients.js'
 import { listHouseholds } from '../db/households.js'
 import { listVisits } from '../db/visits.js'
+import { completeFollowUpById } from '../services/ashaWorkflowService.js'
 import { useLocale } from '../context/LocaleContext.jsx'
 import { getHouseholdVoiceText } from '../i18n/householdVoiceTranslations.js'
 import { getEntityVoiceText } from '../i18n/entityVoiceTranslations.js'
@@ -72,6 +73,7 @@ export default function FollowUps() {
   const [editing, setEditing] = useState(null)
   const [modalMode, setModalMode] = useState('voice')
   const [voiceDraft, setVoiceDraft] = useState(EMPTY_FOLLOWUP_DRAFT)
+  const [completingId, setCompletingId] = useState(null)
   const [confirmDelete, setConfirmDelete] = useState(null)
 
   const load = useCallback(async () => {
@@ -170,6 +172,23 @@ export default function FollowUps() {
       showNotice(t('followups.noticeDeleted'))
     } catch {
       setError('Could not delete follow-up.')
+    }
+  }
+
+  const handleMarkCompleted = async (followUp) => {
+    if (!followUp?.id || completingId === followUp.id || followUp.status === 'Completed') return
+    setCompletingId(followUp.id)
+    setError('')
+    try {
+      const res = await completeFollowUpById(followUp.id)
+      await load()
+      if (res.status === 'completed') {
+        showNotice('Follow-up marked Completed and queued for sync.')
+      }
+    } catch (err) {
+      setError(err?.message || 'Could not mark follow-up as completed.')
+    } finally {
+      setCompletingId(null)
     }
   }
 
@@ -395,7 +414,18 @@ export default function FollowUps() {
                         </span>
                       </td>
                       <td className="px-6 py-4 text-right">
-                        <div className="inline-flex gap-1">
+                        <div className="inline-flex items-center gap-1">
+                          {f.status !== 'Completed' && (
+                            <button
+                              type="button"
+                              disabled={completingId === f.id}
+                              onClick={() => handleMarkCompleted(f)}
+                              className="inline-flex items-center gap-1 rounded-lg bg-brand-50 px-2.5 py-1.5 text-xs font-semibold text-brand-800 hover:bg-brand-100 disabled:opacity-50"
+                            >
+                              <CheckCircle2 size={14} aria-hidden />
+                              <span>{completingId === f.id ? 'Saving…' : 'Mark Completed'}</span>
+                            </button>
+                          )}
                           <button
                             onClick={() => setEditing(f)}
                             aria-label={`Edit follow-up for ${patient ? patient.fullName : 'patient'}`}

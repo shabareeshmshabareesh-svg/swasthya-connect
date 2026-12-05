@@ -83,6 +83,40 @@ const { savePatient } = await import('../src/db/patients.js')
 const { saveVisit, deleteVisit } = await import('../src/db/visits.js')
 const { saveFollowUp } = await import('../src/db/followups.js')
 const {
+  fetchSupervisorDataset,
+  computeVillageStats,
+  computeWorkerMetrics,
+  computePriorityCases,
+  buildSupervisorCsvReport,
+} = await import('../src/services/supervisorService.js')
+const {
+  detectQueryLanguage,
+  retrieveGuidelinePassages,
+  verifyCitations,
+  askGuidelineAssistant,
+  migrateLegacyGuidelineCache,
+  getOfflineGuidelines,
+} = await import('../src/services/guidelineRagService.js')
+const {
+  listGuidelines,
+  getGuidelineById,
+  countGuidelines,
+  saveGuideline,
+  deleteGuideline,
+} = await import('../src/db/guidelines.js')
+const {
+  getPatientHistory,
+  getHouseholdHistory,
+  completeFollowUpById,
+  buildRecentActivities,
+} = await import('../src/services/ashaWorkflowService.js')
+const {
+  parsePatientSpeech,
+  getMissingPatientFields,
+  findMatchingHouseholds,
+  findMatchingPatients,
+} = await import('../src/services/entityVoiceParsers.js')
+const {
   loginWithPassword,
   registerWithSupabase,
 } = await import('../src/services/authRegistration.js')
@@ -97,6 +131,7 @@ const {
 } = await import('../src/services/networkStatus.js')
 const {
   syncNow,
+  resolveSyncConflict,
   getSyncSummary,
   computeBackoffMs,
   isPermanentAuthError,
@@ -553,4 +588,607 @@ test('email/password login and public registration enforce email confirmation, m
     (await registerWithSupabase(netClient, { fullName: 'Anitha', email: 'net@example.org', password: 'Password123!', confirmPassword: 'Password123!' })).code,
     'NETWORK_ERROR'
   )
+})
+
+test('speech-to-patient supports Kannada/English parsing, ambiguous household handling, and duplicate-match detection', async () => {
+  resetStores()
+
+  const h1 = await saveHousehold({ headName: 'Lakshmi', village: 'Cluster 1', address: 'Lane 1', members: 4 })
+  const h2 = await saveHousehold({ headName: 'Lakshmi', village: 'Cluster 2', address: 'Lane 2', members: 3 })
+  const h3 = await saveHousehold({ headName: 'Ravi Kumar', village: 'Cluster 1', address: 'Lane 3', members: 5 })
+
+  // Ambiguous household name returns multiple candidates instead of guessing
+  const ambiguousHouseholds = findMatchingHouseholds([h1, h2, h3], 'Lakshmi household')
+  assert.equal(ambiguousHouseholds.length, 2)
+  const parsedAmbiguous = parsePatientSpeech('Register Anitha Devi age 26 female pregnant in Lakshmi household', [h1, h2, h3])
+  assert.equal(parsedAmbiguous.householdId, undefined)
+  assert.equal(parsedAmbiguous.fullName, 'Anitha Devi')
+  assert.equal(parsedAmbiguous.age, 26)
+  assert.equal(parsedAmbiguous.gender, 'Female')
+  assert.equal(parsedAmbiguous.healthCategory, 'Pregnant Woman')
+
+  // Kannada voice extraction
+  const knParsed = parsePatientSpeech('ರೋಗಿಯ ಹೆಸರು ಕಾವ್ಯ 24 ವರ್ಷ ಮಹಿಳೆ ಗರ್ಭಿಣಿ Ravi Kumar', [h1, h2, h3])
+  assert.equal(knParsed.fullName, 'ಕಾವ್ಯ')
+  assert.equal(knParsed.age, 24)
+  assert.equal(knParsed.gender, 'Female')
+  assert.equal(knParsed.healthCategory, 'Pregnant Woman')
+  assert.equal(knParsed.householdId, h3.id)
+
+  // Missing fields check
+  assert.deepEqual(getMissingPatientFields({ fullName: 'Test', age: '' }), [
+    'age',
+    'gender',
+    'healthCategory',
+    'householdId',
+  ])
+
+  // Normal patient creation + duplicate detection
+  const existing = await savePatient({
+    householdId: h3.id,
+    fullName: 'Anitha Devi',
+    age: 26,
+    gender: 'Female',
+    healthCategory: 'Pregnant Woman',
+    phoneNumber: '9000001001',
+  })
+
+  const exactDup = findMatchingPatients(
+    { fullName: 'anitha  devi', householdId: h3.id, age: 26, phoneNumber: '9000001001' },
+    [existing]
+  )
+  assert.equal(exactDup.length, 1)
+  assert.equal(exactDup[0].patient.id, existing.id)
+  assert.ok(exactDup[0].reasons.includes('Exact name match'))
+  assert.ok(exactDup[0].reasons.includes('Same phone number'))
+
+  // Different patient in same household is NOT flagged as duplicate
+  const nonDup = findMatchingPatients(
+    { fullName: 'Kiran Kumar', householdId: h3.id, age: 4, phoneNumber: '' },
+    [existing]
+  )
+  assert.equal(nonDup.length, 0)
+
+  // Updating existing patient preserves id (no duplicate created)
+  await savePatient({ ...existing, age: 27 })
+  const allPatients = Array.from(storesData.get('patients').values())
+  assert.equal(allPatients.length, 1)
+  assert.equal(allPatients[0].age, 27)
+})
+
+test('field-level conflict detection and Keep Local / Keep Server / Merge resolution work without loops or duplicates', async () => {
+  resetStores()
+  localStorage.setItem('sc_cached_profile', JSON.stringify({ userId: 'user-1' }))
+
+  // Seed & sync an initial household + patient
+  const h = await saveHousehold({ headName: 'Sita', village: 'Cluster 1', address: 'Road 1', members: 4, phone: '9000000001' })
+  const p = await savePatient({ householdId: h.id, fullName: 'Sita', age: 30, gender: 'Female', healthCategory: 'General', phoneNumber: '9000000001' })
+
+  const remoteStore = new Map()
+  const upsertHistory = []
+  let remoteSeq = 1
+  let remoteUpdatedAt = '2026-12-05T01:00:00Z'
+
+  const conflictClient = {
+    auth: {
+      getSession: async () => ({ data: { session: { user: { id: 'user-1' }, access_token: 'tok' } }, error: null }),
+    },
+    from: (table) => {
+      const state = { table, op: null, payload: null, opts: null, filters: {} }
+      const builder = {
+        select: () => { if (!state.op) state.op = 'select'; return builder },
+        eq: (k, v) => { state.filters[k] = v; return builder },
+        upsert: (payload, opts) => { state.op = 'upsert'; state.payload = payload; state.opts = opts; return builder },
+        maybeSingle: async () => {
+          if (table === 'profiles') {
+            return { data: { id: 'user-1', role: 'asha', village_id: 'v1', is_active: true }, error: null }
+          }
+          const row = remoteStore.get(`${table}:${state.filters.id}`)
+          return { data: row || null, error: null }
+        },
+        single: async () => {
+          upsertHistory.push({ table, local_id: state.payload.local_id, onConflict: state.opts.onConflict })
+          const existingKey = Array.from(remoteStore.keys()).find((k) => remoteStore.get(k).local_id === state.payload.local_id)
+          const id = existingKey ? remoteStore.get(existingKey).id : `rem-${table}-${remoteSeq++}`
+          const savedRow = { ...state.payload, id, updated_at: remoteUpdatedAt }
+          remoteStore.set(`${table}:${id}`, savedRow)
+          return { data: { id, updated_at: remoteUpdatedAt }, error: null }
+        },
+      }
+      return builder
+    },
+  }
+
+  const initialSync = await syncNow({ client: conflictClient, configured: true, online: true })
+  assert.equal(initialSync.synced, 2)
+  assert.equal((await listOutbox()).length, 0)
+
+  // Simulate another device updating the patient on the server (newer updated_at + changed notes & phone)
+  const syncedPatient = storesData.get('patients').get(p.id)
+  const remPatientKey = `patients:${syncedPatient.remoteId}`
+  remoteStore.set(remPatientKey, {
+    ...remoteStore.get(remPatientKey),
+    phone_number: '9999999999',
+    notes: 'Server note from ANM',
+    updated_at: '2026-12-05T03:00:00Z',
+  })
+
+  // Meanwhile local worker updates age and notes offline
+  await savePatient({ ...syncedPatient, age: 31, notes: 'Local note from ASHA' })
+  const conflictRun = await syncNow({ client: conflictClient, configured: true, online: true })
+  assert.equal(conflictRun.conflicts, 1)
+  assert.equal(conflictRun.synced, 0)
+
+  const outboxAfterConflict = await listOutbox()
+  assert.equal(outboxAfterConflict.length, 1)
+  assert.equal(outboxAfterConflict[0].status, 'conflict')
+  const fieldNames = outboxAfterConflict[0].conflictData.conflictingFields.map((c) => c.field)
+  assert.ok(fieldNames.includes('age'))
+  assert.ok(fieldNames.includes('phoneNumber'))
+  assert.ok(fieldNames.includes('notes'))
+
+  // 1. Test Keep Server: updates IndexedDB with server values, clears outbox, ZERO extra upload
+  const upsertsBeforeKeepServer = upsertHistory.length
+  const keepServerRes = await resolveSyncConflict(outboxAfterConflict[0].id, {
+    strategy: 'keep_server',
+    client: conflictClient,
+    configured: true,
+    online: true,
+  })
+  assert.equal(keepServerRes.status, 'ok')
+  assert.equal(upsertHistory.length, upsertsBeforeKeepServer)
+  assert.equal((await listOutbox()).length, 0)
+  const afterServerPatient = storesData.get('patients').get(p.id)
+  assert.equal(afterServerPatient.phoneNumber, '9999999999')
+  assert.equal(afterServerPatient.notes, 'Server note from ANM')
+  assert.equal(afterServerPatient.syncStatus, 'synced')
+
+  // 2. Test Field-Level Merge resolution (local age + server phone + local notes)
+  remoteStore.set(remPatientKey, {
+    ...remoteStore.get(remPatientKey),
+    phone_number: '8888888888',
+    updated_at: '2026-12-05T04:00:00Z',
+  })
+  await savePatient({ ...afterServerPatient, age: 32, notes: 'Merged local note' })
+  const secondConflict = await syncNow({ client: conflictClient, configured: true, online: true })
+  assert.equal(secondConflict.conflicts, 1)
+
+  const mergeRes = await resolveSyncConflict(makeOutboxId('patients', p.id), {
+    strategy: 'merge',
+    resolvedFields: { age: 'local', phoneNumber: 'server', notes: 'local' },
+    client: conflictClient,
+    configured: true,
+    online: true,
+  })
+  assert.equal(mergeRes.status, 'ok')
+  assert.equal((await listOutbox()).length, 0)
+  const mergedPatient = storesData.get('patients').get(p.id)
+  assert.equal(mergedPatient.age, 32)
+  assert.equal(mergedPatient.phoneNumber, '8888888888')
+  assert.equal(mergedPatient.notes, 'Merged local note')
+  // Repeated sync does not create duplicate remote rows
+  assert.equal(Array.from(remoteStore.keys()).filter((k) => k.startsWith('patients:')).length, 1)
+})
+
+test('supervisor analytics compute village stats, worker activity, priority rules, CSV exports, and error/demo isolation', async () => {
+  resetStores()
+
+  // 1. Offline & permission-denied never fake sampleData
+  const offlineDs = await fetchSupervisorDataset({ client: {}, configured: true, online: false, isDemo: false })
+  assert.equal(offlineDs.status, 'offline')
+  assert.equal(offlineDs.households.length, 0)
+
+  const permSupClient = {
+    from: () => ({
+      select: async () => ({ data: null, error: { code: '42501', message: 'permission denied' } }),
+    }),
+  }
+  const permDs = await fetchSupervisorDataset({ client: permSupClient, configured: true, online: true, isDemo: false })
+  assert.equal(permDs.status, 'permission_denied')
+  assert.equal(permDs.households.length, 0)
+
+  // 2. Local Demo Mode reads IndexedDB and labels source='demo_local'
+  const demoH = await saveHousehold({ headName: 'Demo Head', village: 'Demo Village', address: 'Lane 1', members: 3 })
+  await savePatient({ householdId: demoH.id, fullName: 'Demo Patient', age: 25, gender: 'Female', healthCategory: 'Pregnant Woman' })
+  const demoDs = await fetchSupervisorDataset({ isDemo: true, user: { fullName: 'Demo Supervisor' } })
+  assert.equal(demoDs.status, 'ok')
+  assert.equal(demoDs.source, 'demo_local')
+  assert.equal(demoDs.households.length, 1)
+  assert.equal(demoDs.patients.length, 1)
+
+  // 3. End-to-end ASHA -> Sync -> Supervisor authorized dataset
+  const supTables = {
+    villages: [{ id: 'v1', name: 'Cluster 1', district: 'DK', state: 'KA' }],
+    profiles: [
+      { id: 'asha-1', full_name: 'Asha Worker 1', role: 'asha', village_id: 'v1', is_active: true },
+      { id: 'sup-1', full_name: 'Supervisor 1', role: 'supervisor', village_id: null, is_active: true },
+    ],
+    households: [
+      { id: 'h-rem-1', head_name: 'Lakshmi', village_name: 'Cluster 1', village_id: 'v1', created_by: 'asha-1', phone: '9000000001' },
+    ],
+    patients: [
+      { id: 'p-rem-1', household_id: 'h-rem-1', full_name: 'Anitha Devi', age: 26, gender: 'Female', health_category: 'Pregnant Woman', created_by: 'asha-1', phone_number: '9000001001' },
+    ],
+    visits: [
+      { id: 'vis-1', patient_id: 'p-rem-1', household_id: 'h-rem-1', visit_date: '2026-12-01', visit_type: 'Antenatal Check-up', status: 'Completed', created_by: 'asha-1' },
+    ],
+    followups: [
+      { id: 'f-overdue', patient_id: 'p-rem-1', household_id: 'h-rem-1', due_date: '2026-12-01', reason: 'IFA check', status: 'Pending', created_by: 'asha-1' },
+      { id: 'f-done', patient_id: 'p-rem-1', household_id: 'h-rem-1', due_date: '2026-11-20', reason: 'Initial check', status: 'Completed', created_by: 'asha-1' },
+    ],
+  }
+
+  const supClient = {
+    from: (table) => ({
+      select: async () => ({ data: supTables[table] || [], error: null }),
+    }),
+  }
+
+  const liveDs = await fetchSupervisorDataset({ client: supClient, configured: true, online: true, isDemo: false })
+  assert.equal(liveDs.status, 'ok')
+  assert.equal(liveDs.source, 'supabase')
+
+  const today = '2026-12-05'
+  const vStats = computeVillageStats(liveDs, 'v1', today)
+  assert.equal(vStats.totalHouseholds, 1)
+  assert.equal(vStats.totalPatients, 1)
+  assert.equal(vStats.totalVisits, 1)
+  assert.equal(vStats.completedFollowUps, 1)
+  assert.equal(vStats.overdueFollowUps, 1)
+
+  const wMetrics = computeWorkerMetrics(liveDs, 'v1', today)
+  assert.equal(wMetrics.length, 1)
+  assert.equal(wMetrics[0].fullName, 'Asha Worker 1')
+  assert.equal(wMetrics[0].householdsRegistered, 1)
+  assert.equal(wMetrics[0].visitsCompleted, 1)
+  assert.equal(wMetrics[0].overdueFollowUps, 1)
+
+  const priorities = computePriorityCases(liveDs, 'v1', today)
+  assert.equal(priorities.length, 1)
+  assert.equal(priorities[0].priority, 'High')
+  assert.match(priorities[0].reason, /overdue by 4 days/i)
+
+  const csvReport = buildSupervisorCsvReport({
+    reportType: 'overdue_followups',
+    dataset: liveDs,
+    selectedVillageId: 'v1',
+    todayStr: today,
+  })
+  assert.equal(csvReport.rowCount, 1)
+  assert.match(csvReport.csv, /Cluster 1/)
+  assert.doesNotMatch(csvReport.csv, /9000001001/)
+
+  // Empty dataset handles cleanly
+  const emptyStats = computeVillageStats({ villages: [], profiles: [], households: [], patients: [], visits: [], followups: [] }, 'all', today)
+  assert.equal(emptyStats.totalHouseholds, 0)
+})
+
+test('guideline RAG supports Kannada/English/mixed queries, offline retrieval, citation verification, and safety guards', async () => {
+  resetStores()
+
+  // 1. Language detection
+  assert.deepEqual(detectQueryLanguage('What are newborn danger signs?', 'en'), { script: 'en', responseLang: 'en' })
+  assert.deepEqual(detectQueryLanguage('ಗರ್ಭಾವಸ್ಥೆಯಲ್ಲಿ ಅಪಾಯದ ಚಿಹ್ನೆಗಳು ಯಾವುವು?', 'en'), { script: 'kn', responseLang: 'kn' })
+  assert.deepEqual(detectQueryLanguage('ASHA ಗೆ ORS diarrhoea referral', 'en'), { script: 'mixed', responseLang: 'kn' })
+
+  // 2. English + Kannada + Offline retrieval
+  const enOffline = await askGuidelineAssistant({
+    question: 'What are the HBNC newborn danger signs?',
+    preferredLanguage: 'en',
+    online: false,
+  })
+  assert.equal(enOffline.source, 'offline-rag')
+  assert.equal(enOffline.language, 'en')
+  assert.ok(enOffline.citations.some((c) => c.id === 'nhm-hbnc-newborn'))
+  assert.ok(enOffline.citations[0].sourceUrl.startsWith('https://'))
+
+  const knOffline = await askGuidelineAssistant({
+    question: 'ಗರ್ಭಾವಸ್ಥೆಯಲ್ಲಿ ರಕ್ತಸ್ರಾವ ಕಂಡುಬಂದರೆ ಏನು ಮಾಡಬೇಕು?',
+    preferredLanguage: 'en',
+    online: false,
+  })
+  assert.equal(knOffline.source, 'offline-rag')
+  assert.equal(knOffline.language, 'kn')
+  assert.equal(knOffline.isEmergency, true)
+  assert.ok(knOffline.emergencyAlert.length > 0)
+  assert.ok(knOffline.citations.some((c) => c.id === 'nhm-anc-danger-signs'))
+
+  // 3. Dosage safety notice
+  const dosageAsk = await askGuidelineAssistant({
+    question: 'How many mg antibiotic dosage for child diarrhoea?',
+    preferredLanguage: 'en',
+    online: false,
+  })
+  assert.equal(dosageAsk.isDosageAsk, true)
+  assert.ok(dosageAsk.dosageWarning.length > 0)
+
+  // 4. Insufficient evidence returns zero citations
+  const noEvidence = await askGuidelineAssistant({
+    question: 'quantum gravity rocket propulsion',
+    preferredLanguage: 'en',
+    online: false,
+  })
+  assert.equal(noEvidence.source, 'insufficient-evidence')
+  assert.equal(noEvidence.citations.length, 0)
+
+  // 5. Conflicting / superseded documents rank below current authoritative guidance
+  const ranked = retrieveGuidelinePassages('anc pregnancy danger signs', {
+    corpus: [
+      { id: 'old-anc', title: 'Old ANC Note', status: 'superseded', keywords: ['anc', 'pregnancy', 'danger'], en: { summary: 'old', steps: [] }, kn: { summary: '', steps: [] } },
+      { id: 'cur-anc', title: 'Current ANC Guideline', status: 'current', keywords: ['anc', 'pregnancy', 'danger'], en: { summary: 'current', steps: [] }, kn: { summary: '', steps: [] } },
+    ],
+  })
+  assert.equal(ranked[0].id, 'cur-anc')
+
+  // 6. Citation verification strips fabricated citations from mocked Cloud AI responses
+  const verified = verifyCitations(
+    ['fake-invented-doc-99', 'nhm-anc-danger-signs'],
+    [{ id: 'nhm-anc-danger-signs', title: 'NHM ANC', authority: 'MoHFW', section: 'ANC', pageRef: 'p1', sourceUrl: 'https://nhm.gov.in/', versionDate: '2024-01', status: 'current' }]
+  )
+  assert.equal(verified.length, 1)
+  assert.equal(verified[0].id, 'nhm-anc-danger-signs')
+
+  // 7. Cloud AI failure falls back cleanly to local-rag with verified citations
+  const failingCloudClient = {
+    auth: { getSession: async () => ({ data: { session: { access_token: 'tok' } } }) },
+    functions: { invoke: async () => ({ data: null, error: new Error('Edge function down') }) },
+  }
+  const fallbackRes = await askGuidelineAssistant({
+    question: 'UIP immunization MCP card',
+    preferredLanguage: 'en',
+    client: failingCloudClient,
+    configured: true,
+    online: true,
+  })
+  assert.equal(fallbackRes.source, 'local-rag')
+  assert.ok(fallbackRes.citations.some((c) => c.id === 'nhm-uip-immunisation'))
+})
+
+test('Phase D1: IndexedDB v6 guidelines store, CRUD, v5->v6 data preservation, migration, and fallback work safely', async () => {
+  resetStores()
+
+  // 1. Preserve existing v5 stores while creating guidelines store
+  const existingH = await saveHousehold({ headName: 'Existing V5 Head', village: 'Cluster 1', address: 'Lane 1', members: 3 })
+  assert.equal(storesData.get('households').size, 1)
+  assert.equal(storesData.get('syncOutbox').size, 1)
+
+  // 2. Save, retrieve, update without duplicates, and delete guideline
+  await saveGuideline({
+    id: 'custom-guideline-1',
+    title: 'Custom Test Guideline',
+    authority: 'MoHFW',
+    section: 'Test Section',
+    status: 'current',
+    keywords: ['test', 'guideline'],
+    en: { summary: 'Initial summary', steps: [] },
+    kn: { summary: '', steps: [] },
+  })
+  assert.equal(await countGuidelines(), 1)
+  assert.equal((await getGuidelineById('custom-guideline-1')).title, 'Custom Test Guideline')
+
+  // Updating same ID must not create a duplicate
+  await saveGuideline({
+    id: 'custom-guideline-1',
+    title: 'Updated Test Guideline',
+    en: { summary: 'Updated summary', steps: [] },
+  })
+  assert.equal(await countGuidelines(), 1)
+  assert.equal((await getGuidelineById('custom-guideline-1')).title, 'Updated Test Guideline')
+
+  await deleteGuideline('custom-guideline-1')
+  assert.equal(await countGuidelines(), 0)
+  // Existing v5 household & outbox records remain intact
+  assert.equal(storesData.get('households').get(existingH.id).headName, 'Existing V5 Head')
+  assert.equal(storesData.get('syncOutbox').size, 1)
+
+  // 3. Migrate legacy localStorage cache ('sc_guideline_kb_v1') idempotently
+  localStorage.setItem(
+    'sc_guideline_kb_v1',
+    JSON.stringify([
+      {
+        id: 'legacy-nhm-doc',
+        title: 'Legacy Cached Guideline',
+        authority: 'NHM',
+        section: 'Legacy Section',
+        keywords: ['legacy'],
+        en: { summary: 'Migrated from localStorage', steps: [] },
+        kn: { summary: '', steps: [] },
+      },
+    ])
+  )
+  const mig1 = await migrateLegacyGuidelineCache()
+  assert.equal(mig1.migrated, 1)
+  assert.equal(localStorage.getItem('sc_guideline_kb_v1'), null)
+  assert.equal((await getGuidelineById('legacy-nhm-doc')).title, 'Legacy Cached Guideline')
+
+  // Repeated migration is a safe no-op
+  const mig2 = await migrateLegacyGuidelineCache()
+  assert.equal(mig2.migrated, 0)
+
+  // Malformed localStorage JSON does not crash
+  localStorage.setItem('sc_guideline_kb_v1', '{bad-json')
+  const migMalformed = await migrateLegacyGuidelineCache()
+  assert.equal(migMalformed.migrated, 0)
+  assert.equal(migMalformed.malformed, true)
+  localStorage.removeItem('sc_guideline_kb_v1')
+
+  // 4. getOfflineGuidelines seeds bundled corpus into IndexedDB & askGuidelineAssistant retrieves offline
+  const loaded = await getOfflineGuidelines()
+  assert.ok(loaded.length >= 5)
+  assert.ok((await listGuidelines()).some((g) => g.id === 'nhm-anc-danger-signs'))
+
+  const offlineAsk = await askGuidelineAssistant({
+    question: 'What are the HBNC newborn danger signs?',
+    preferredLanguage: 'en',
+    online: false,
+  })
+  assert.equal(offlineAsk.source, 'offline-rag')
+  assert.ok(offlineAsk.citations.some((c) => c.id === 'nhm-hbnc-newborn'))
+
+  // 5. Fallback when indexedDB is unavailable
+  const prevIdb = globalThis.indexedDB
+  Object.defineProperty(globalThis, 'indexedDB', { value: undefined, configurable: true })
+  const fallbackDocs = await getOfflineGuidelines()
+  assert.ok(fallbackDocs.length >= 5)
+  Object.defineProperty(globalThis, 'indexedDB', { value: prevIdb, configurable: true })
+})
+
+test('Phase D2: patient/household history, one-click follow-up completion, duplicate prevention, and real recent activities work offline', async () => {
+  resetStores()
+
+  // Empty states
+  assert.deepEqual(buildRecentActivities({}), [])
+  assert.equal(await getPatientHistory('missing-id'), null)
+  assert.equal(await getHouseholdHistory('missing-id'), null)
+
+  const h = await saveHousehold({ headName: 'Kamala', village: 'Cluster 1', address: 'House 5', members: 4 })
+  const p = await savePatient({ householdId: h.id, fullName: 'Baby Meera', age: 1, gender: 'Female', healthCategory: 'Child (1–5 yrs)' })
+  const v = await saveVisit({ patientId: p.id, householdId: h.id, visitDate: '2026-12-03', visitType: 'Immunization', observations: 'Due booster', status: 'Completed' })
+  const f = await saveFollowUp({ patientId: p.id, householdId: h.id, visitId: v.id, scheduledDate: '2026-12-01', reason: 'Booster check', status: 'Pending' })
+
+  // Patient & Household history
+  const pHist = await getPatientHistory(p.id)
+  assert.equal(pHist.patient.fullName, 'Baby Meera')
+  assert.equal(pHist.household.headName, 'Kamala')
+  assert.equal(pHist.visits.length, 1)
+  assert.equal(pHist.followUps.length, 1)
+  assert.equal(pHist.overdueFollowUps.length, 1)
+
+  const hHist = await getHouseholdHistory(h.id)
+  assert.equal(hHist.household.headName, 'Kamala')
+  assert.equal(hHist.members.length, 1)
+  assert.equal(hHist.visits.length, 1)
+  assert.equal(hHist.followUps.length, 1)
+
+  // Missing linked household handled safely
+  storesData.get('households').delete(h.id)
+  const pHistMissingHh = await getPatientHistory(p.id)
+  assert.equal(pHistMissingHh.household, null)
+
+  // One-click follow-up completion + duplicate click prevention + outbox persistence
+  const [comp1, comp2] = await Promise.all([completeFollowUpById(f.id), completeFollowUpById(f.id)])
+  assert.equal(comp1.status, 'completed')
+  assert.equal(comp1.followUp.status, 'Completed')
+  assert.ok(comp1.followUp.completedDate)
+  assert.equal(comp2.status, 'duplicate_prevented')
+
+  // Repeated call after completion is a safe no-op
+  const comp3 = await completeFollowUpById(f.id)
+  assert.equal(comp3.status, 'already_completed')
+  assert.ok(storesData.get('syncOutbox').has(makeOutboxId('followups', f.id)))
+
+  // Recent activities sorted newest first from actual records
+  const feed = buildRecentActivities({
+    households: [{ id: 'h1', headName: 'Kamala', village: 'Cluster 1', updatedAt: '2026-12-01T10:00:00Z' }],
+    patients: [{ id: 'p1', fullName: 'Meera', healthCategory: 'Child', updatedAt: '2026-12-02T10:00:00Z' }],
+    visits: [{ id: 'v1', patientId: 'p1', visitType: 'Immunization', status: 'Completed', updatedAt: '2026-12-03T10:00:00Z' }],
+    followUps: [{ id: 'f1', patientId: 'p1', reason: 'Booster', status: 'Completed', updatedAt: '2026-12-05T10:00:00Z' }],
+  })
+  assert.equal(feed.length, 4)
+  assert.equal(feed[0].type, 'followup')
+  assert.match(feed[0].title, /Follow-up completed/)
+  assert.equal(feed[3].type, 'household')
+})
+
+test('Phase D3: supervisor, workers, and reports translations cover en, kn, ml, ta, te with safe tcy/missing-key fallback', () => {
+  const d3Keys = [
+    'supervisor.title',
+    'supervisor.subtitle',
+    'supervisor.allVillages',
+    'supervisor.refresh',
+    'supervisor.exportReports',
+    'supervisor.statHouseholds',
+    'supervisor.statPatients',
+    'supervisor.statVisits',
+    'supervisor.statCompletedFollowUps',
+    'supervisor.statPendingFollowUps',
+    'supervisor.statOverdueFollowUps',
+    'supervisor.categorySummary',
+    'supervisor.priorityCasesTitle',
+    'supervisor.workerActivityTitle',
+    'supervisor.followUpManagementTitle',
+    'supervisor.workerModalTitle',
+    'supervisor.recordModalTitle',
+    'workers.title',
+    'workers.subtitle',
+    'workers.empty',
+    'workers.active',
+    'workers.inactive',
+    'workers.workloadBtn',
+    'reports.title',
+    'reports.subtitle',
+    'reports.downloadCsv',
+    'reports.villageStatsTitle',
+    'reports.workerActivityTitle',
+    'reports.pendingFollowUpsTitle',
+    'reports.overdueFollowUpsTitle',
+    'reports.priorityCasesTitle',
+  ]
+
+  for (const lang of ['en', 'kn', 'ml', 'ta', 'te']) {
+    for (const key of d3Keys) {
+      assert.ok(
+        translations[lang]?.[key] && translations[lang][key] !== key,
+        `Missing "${key}" in "${lang}"`
+      )
+    }
+  }
+
+  // Simulate LocaleContext.t fallback for tcy and unknown keys
+  const resolveT = (lang, key) => {
+    const langMap = translations[lang] || translations.en
+    return langMap[key] ?? translations.en[key] ?? key
+  }
+  assert.equal(resolveT('tcy', 'supervisor.title'), translations.en['supervisor.title'])
+  assert.equal(resolveT('en', 'nonexistent.key'), 'nonexistent.key')
+})
+
+test('PWA service worker registration & sw.js isolate clinical/Supabase requests and support localhost dev/prod', async () => {
+  const fs = await import('node:fs')
+  const swSource = fs.readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8')
+
+  // Verify sw.js never caches cross-origin (Supabase) or /api/ routes and caches SPA shell
+  assert.match(swSource, /url\.origin !== self\.location\.origin/)
+  assert.match(swSource, /url\.pathname\.startsWith\('\/api\/'\)/)
+  assert.match(swSource, /request\.mode === 'navigate'/)
+  assert.match(swSource, /caches\.match\('\/index\.html', \{ ignoreSearch: true \}\)/)
+  assert.match(swSource, /\/precache-manifest\.json/)
+
+  // Verify registerServiceWorker skips duplicate registration and registers on localhost
+  const { registerServiceWorker } = await import('../src/pwa/registerSW.js')
+  let registerCalls = 0
+  const prevWin = globalThis.window
+  const prevDoc = globalThis.document
+  const prevNav = globalThis.navigator
+
+  Object.defineProperty(globalThis, 'window', {
+    value: { location: { hostname: 'localhost' }, addEventListener: () => {} },
+    configurable: true,
+  })
+  Object.defineProperty(globalThis, 'document', {
+    value: { readyState: 'complete' },
+    configurable: true,
+  })
+  Object.defineProperty(globalThis, 'navigator', {
+    value: {
+      serviceWorker: {
+        getRegistration: async () => null,
+        register: async (path, opts) => {
+          registerCalls += 1
+          assert.equal(path, '/sw.js')
+          assert.equal(opts.scope, '/')
+          return { scope: '/' }
+        },
+      },
+    },
+    configurable: true,
+  })
+
+  await registerServiceWorker()
+  await registerServiceWorker() // second call must be a no-op
+  assert.equal(registerCalls, 1)
+
+  Object.defineProperty(globalThis, 'window', { value: prevWin, configurable: true })
+  Object.defineProperty(globalThis, 'document', { value: prevDoc, configurable: true })
+  Object.defineProperty(globalThis, 'navigator', { value: prevNav, configurable: true })
 })
