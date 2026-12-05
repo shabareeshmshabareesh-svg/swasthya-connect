@@ -1,5 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useState } from 'react'
 import { supabase, isSupabaseConfigured, supabaseConfigError } from '../lib/supabase.js'
+import { notifySyncUpdated } from '../db/syncOutbox.js'
+import { isNetworkOrTimeoutError } from '../services/syncService.js'
 
 const AuthContext = createContext(null)
 
@@ -33,9 +35,9 @@ function writeJsonStorage(key, value) {
   }
 }
 
-async function fetchUserProfile(authUser) {
-  if (!supabase || !authUser?.id) return null
-  const { data, error } = await supabase
+export async function fetchUserProfile(authUser, client = supabase) {
+  if (!client || !authUser?.id) return null
+  const { data, error } = await client
     .from('profiles')
     .select('id, role, full_name, village_id, is_active')
     .eq('id', authUser.id)
@@ -45,17 +47,31 @@ async function fetchUserProfile(authUser) {
   return data
 }
 
-function buildSupabaseSession(authUser, profile, offlineCached = false) {
-  const role = profile?.role && VALID_ROLE_IDS.has(profile.role) ? profile.role : 'asha'
-  const fullName = profile?.full_name || authUser.email?.split('@')[0] || 'Health Worker'
+export function isProfilePermissionError(err) {
+  const code = err?.code
+  const status = err?.status
+  const msg = String(err?.message || '').toLowerCase()
+  return (
+    code === '42501' ||
+    status === 403 ||
+    msg.includes('permission denied') ||
+    msg.includes('row-level security')
+  )
+}
+
+export function buildSupabaseSession(authUser, profile, offlineCached = false) {
+  if (!profile || !VALID_ROLE_IDS.has(profile.role)) {
+    return null
+  }
+  const fullName = profile.full_name || authUser.email?.split('@')[0] || 'Health Worker'
   return {
     userId: authUser.id,
     email: authUser.email || '',
     name: fullName,
     fullName,
-    role,
-    villageId: profile?.village_id || null,
-    isActive: profile?.is_active !== false,
+    role: profile.role,
+    villageId: profile.village_id || null,
+    isActive: profile.is_active === true,
     authMode: offlineCached ? 'supabase-offline-cache' : 'supabase',
     loggedInAt: new Date().toISOString(),
   }
@@ -66,36 +82,70 @@ export function AuthProvider({ children }) {
   const [loading, setLoading] = useState(Boolean(isSupabaseConfigured))
   const [authError, setAuthError] = useState('')
 
-  const applySupabaseAuthUser = useCallback(async (authUser) => {
+  const applySupabaseAuthUser = useCallback(async (authUser, { throwOnError = false } = {}) => {
     if (!authUser) {
       // Only clear if not explicitly in local demo mode
       setSession((prev) => (prev?.authMode === 'demo' ? prev : null))
       writeJsonStorage(CACHED_PROFILE_KEY, null)
-      return
+      return null
     }
 
     try {
       const profile = await fetchUserProfile(authUser)
-      if (profile && profile.is_active === false) {
-        await supabase.auth.signOut()
+      if (!profile) {
+        await supabase.auth.signOut().catch(() => {})
         writeJsonStorage(CACHED_PROFILE_KEY, null)
         setSession(null)
-        setAuthError('Your account is inactive. Please contact your supervisor or administrator.')
-        return
+        const msg = 'Worker profile not found in public.profiles. Contact your supervisor.'
+        setAuthError(msg)
+        if (throwOnError) throw new Error(msg)
+        return null
+      }
+      if (profile.is_active !== true) {
+        await supabase.auth.signOut().catch(() => {})
+        writeJsonStorage(CACHED_PROFILE_KEY, null)
+        setSession(null)
+        const msg = 'Your account is inactive. Please contact your supervisor or administrator.'
+        setAuthError(msg)
+        if (throwOnError) throw new Error(msg)
+        return null
       }
       const next = buildSupabaseSession(authUser, profile, false)
+      if (!next) {
+        await supabase.auth.signOut().catch(() => {})
+        writeJsonStorage(CACHED_PROFILE_KEY, null)
+        setSession(null)
+        const msg = 'Invalid worker role in profile. Contact your supervisor.'
+        setAuthError(msg)
+        if (throwOnError) throw new Error(msg)
+        return null
+      }
       writeJsonStorage(CACHED_PROFILE_KEY, next)
       writeJsonStorage(DEMO_STORAGE_KEY, null)
       setSession(next)
       setAuthError('')
-    } catch {
-      // Offline or profile fetch failed: fall back to cached profile for this user if available
-      const cached = readJsonStorage(CACHED_PROFILE_KEY)
-      if (cached && cached.userId === authUser.id) {
-        setSession({ ...cached, authMode: 'supabase-offline-cache' })
-      } else {
-        setSession(buildSupabaseSession(authUser, null, true))
+      notifySyncUpdated({ triggerSync: true })
+      return next
+    } catch (err) {
+      // Only fall back to a previously verified cached profile on network/offline errors.
+      if (isNetworkOrTimeoutError(err) || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+        const cached = readJsonStorage(CACHED_PROFILE_KEY)
+        if (cached && cached.userId === authUser.id && cached.isActive === true) {
+          const offlineSession = { ...cached, authMode: 'supabase-offline-cache' }
+          setSession(offlineSession)
+          setAuthError('')
+          return offlineSession
+        }
       }
+
+      const msg = isProfilePermissionError(err)
+        ? 'Permission denied while verifying worker profile. Please check database table privileges for authenticated users.'
+        : err?.message || 'Unable to verify worker profile.'
+      writeJsonStorage(CACHED_PROFILE_KEY, null)
+      setSession(null)
+      setAuthError(msg)
+      if (throwOnError) throw new Error(msg)
+      return null
     }
   }, [])
 
@@ -174,7 +224,7 @@ export function AuthProvider({ children }) {
         setAuthError(error.message || 'Sign-in failed. Check your email and password.')
         throw error
       }
-      await applySupabaseAuthUser(data.user)
+      await applySupabaseAuthUser(data.user, { throwOnError: true })
       return data.user
     },
     [applySupabaseAuthUser]

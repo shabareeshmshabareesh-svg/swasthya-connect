@@ -11,7 +11,7 @@ import {
 } from 'lucide-react'
 import { useAuth } from '../context/AuthContext.jsx'
 import { useLocale } from '../context/LocaleContext.jsx'
-import { useOnline } from '../components/ConnectionStatus.jsx'
+import { useOnline, useNetworkStatus, NETWORK_STATES } from '../components/ConnectionStatus.jsx'
 import { SYNC_UPDATED_EVENT } from '../db/syncOutbox.js'
 import { getSyncSummary, syncNow } from '../services/syncService.js'
 
@@ -26,6 +26,7 @@ export default function SyncPage() {
   const { user, isDemo, isOfflineCached, isSupabaseConfigured } = useAuth()
   const { t } = useLocale()
   const online = useOnline()
+  const networkStatus = useNetworkStatus()
   const [summary, setSummary] = useState({
     totalLocal: 0,
     syncedCount: 0,
@@ -110,6 +111,13 @@ export default function SyncPage() {
             <strong>{t('sync.demoMode')}:</strong> {t('login.demoHint')}
           </p>
         </div>
+      ) : networkStatus === NETWORK_STATES.CLOUD_UNAVAILABLE ? (
+        <div className="flex items-start gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
+          <CloudOff size={18} className="mt-0.5 shrink-0" aria-hidden />
+          <p>
+            <strong>{t('sync.cloudUnavailable')}:</strong> Internet is available, but the Supabase server could not be reached right now. Local records remain safe and connectivity checks will retry automatically.
+          </p>
+        </div>
       ) : !online ? (
         <div className="flex items-start gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
           <CloudOff size={18} className="mt-0.5 shrink-0" aria-hidden />
@@ -118,6 +126,13 @@ export default function SyncPage() {
             {isOfflineCached
               ? 'Working with your cached authenticated profile. Pending changes will sync automatically when internet returns.'
               : 'Records are safely saved on this device and will sync automatically when internet returns.'}
+          </p>
+        </div>
+      ) : user?.isActive === false ? (
+        <div className="flex items-start gap-3 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800">
+          <ShieldAlert size={18} className="mt-0.5 shrink-0" aria-hidden />
+          <p>
+            <strong>{t('sync.accountInactive')}:</strong> Your local records remain safely stored on this device. Cloud synchronization is blocked until your account is activated.
           </p>
         </div>
       ) : summary.authRequiredCount > 0 || !user?.userId ? (

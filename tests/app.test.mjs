@@ -83,15 +83,20 @@ const { savePatient } = await import('../src/db/patients.js')
 const { saveVisit, deleteVisit } = await import('../src/db/visits.js')
 const { saveFollowUp } = await import('../src/db/followups.js')
 const {
+  NETWORK_STATES,
+  getNetworkStatus,
   verifyCloudConnectivity,
   reportCloudReachability,
   getEffectiveOnline,
+  computeConnectivityBackoffMs,
+  isReachabilityFailure,
 } = await import('../src/services/networkStatus.js')
 const {
   syncNow,
   getSyncSummary,
   computeBackoffMs,
   isPermanentAuthError,
+  isPermissionDeniedError,
   isNetworkOrTimeoutError,
 } = await import('../src/services/syncService.js')
 
@@ -188,8 +193,8 @@ test('translations cover all required login and sync keys in en, kn, ml, ta, te 
   const requiredKeys = [
     'appName', 'tagline', 'login.title', 'login.subtitle', 'login.email', 'login.password',
     'login.signInSupabase', 'login.demoButton', 'login.offlineReady', 'login.configInvalid',
-    'sync.online', 'sync.offlineWorking', 'sync.syncing', 'sync.synced', 'sync.issue',
-    'sync.signInRequired', 'sync.syncNow', 'sync.lastSynced', 'sync.neverSynced',
+    'sync.online', 'sync.offlineWorking', 'sync.cloudUnavailable', 'sync.syncing', 'sync.synced', 'sync.issue',
+    'sync.signInRequired', 'sync.accountInactive', 'sync.syncNow', 'sync.lastSynced', 'sync.neverSynced',
   ]
   for (const lang of ['en', 'kn', 'ml', 'ta', 'te']) {
     for (const key of requiredKeys) {
@@ -213,17 +218,47 @@ test('Swasthya AI guidance and all diagnostic states are localized in 6 modes', 
   assert.equal((await diagnoseAiConnection({ online: true })).state, AI_CONNECTION_STATES.AI_SETUP_REQUIRED)
 })
 
-test('network connectivity probe transitions between online and offline based on actual cloud reachability', async () => {
+test('3-state network detection handles online, offline, cloud_unavailable, timeouts, and 401/403 reachability', async () => {
+  // Scenario D: Internet available and Supabase reachable
   const okMock = makeMockSupabase()
   const ok = await verifyCloudConnectivity({ client: okMock.client, configured: true, retries: 0 })
   assert.equal(ok, true)
   assert.equal(getEffectiveOnline(), true)
+  assert.equal(getNetworkStatus(), NETWORK_STATES.ONLINE)
 
+  // Scenario F & G: 401 / 403 / RLS responses prove server responded (not a network outage)
+  assert.equal(isReachabilityFailure({ status: 401, message: 'Unauthorized' }), false)
+  assert.equal(isReachabilityFailure({ status: 403, message: 'Forbidden' }), false)
+  assert.equal(isReachabilityFailure({ code: '42501', message: 'RLS denied' }), false)
+  const rlsMock = makeMockSupabase({ probeError: { status: 403, message: 'Forbidden' } })
+  const rlsOk = await verifyCloudConnectivity({ client: rlsMock.client, configured: true, retries: 0 })
+  assert.equal(rlsOk, true)
+  assert.equal(getNetworkStatus(), NETWORK_STATES.ONLINE)
+
+  // Scenario H & I: Network failure / 503 / timeout -> CLOUD_UNAVAILABLE
   const failMock = makeMockSupabase({ probeError: new Error('Failed to fetch') })
   const bad = await verifyCloudConnectivity({ client: failMock.client, configured: true, retries: 0 })
   assert.equal(bad, false)
   assert.equal(getEffectiveOnline(), false)
+  assert.equal(getNetworkStatus(), NETWORK_STATES.CLOUD_UNAVAILABLE)
+  assert.equal(isReachabilityFailure({ name: 'AbortError', message: 'Connectivity probe timed out' }), true)
+  assert.equal(isReachabilityFailure({ status: 503, message: 'Service Unavailable' }), true)
 
+  // Scenario E: Browser offline -> OFFLINE, then restored -> ONLINE
+  const prevNav = globalThis.navigator
+  Object.defineProperty(globalThis, 'navigator', { value: { onLine: false }, configurable: true })
+  assert.equal(getNetworkStatus(), NETWORK_STATES.OFFLINE)
+
+  Object.defineProperty(globalThis, 'navigator', { value: { onLine: true }, configurable: true })
+  const restored = await verifyCloudConnectivity({ client: okMock.client, configured: true, retries: 0 })
+  assert.equal(restored, true)
+  assert.equal(getNetworkStatus(), NETWORK_STATES.ONLINE)
+
+  assert.equal(computeConnectivityBackoffMs(1), 5000)
+  assert.equal(computeConnectivityBackoffMs(2), 10000)
+  assert.equal(computeConnectivityBackoffMs(10), 60000)
+
+  Object.defineProperty(globalThis, 'navigator', { value: prevNav, configurable: true })
   reportCloudReachability(true)
 })
 
@@ -313,7 +348,7 @@ test('demo data isolation, retry/backoff, auth expiry, and inactive user blockin
   assert.equal(retryRes.synced, 1)
   assert.equal((await listOutbox()).length, 0)
 
-  // 3. Permanent auth expiry stops retrying without discarding outbox
+  // 3. Permanent auth expiry stops retrying without discarding outbox, and resumes on auth recovery
   const authFailMock = makeMockSupabase({ userId: 'user-1', authErrorOnUpsert: true })
   await saveHousehold({ headName: 'Auth Family', village: 'V1', address: 'A1', members: 3 })
   const authRes = await syncNow({ client: authFailMock.client, configured: true, online: true })
@@ -321,11 +356,59 @@ test('demo data isolation, retry/backoff, auth expiry, and inactive user blockin
   assert.equal(authRes.authExpired, true)
   assert.equal((await getSyncSummary()).authRequiredCount, 1)
 
-  // 4. Inactive account cannot sync
+  const recoveredRes = await syncNow({ client: flakyMock.client, configured: true, online: true })
+  assert.equal(recoveredRes.status, 'ok')
+  assert.equal(recoveredRes.synced, 1)
+  assert.equal((await listOutbox()).length, 0)
+
+  // 4. Missing or inactive profile blocks sync without deleting local data
+  await saveHousehold({ headName: 'Profile Guard Family', village: 'V1', address: 'A1', members: 2 })
+  const missingProfileMock = {
+    ...makeMockSupabase({ userId: 'user-1' }).client,
+    from: () => ({
+      select: () => ({
+        eq: () => ({
+          maybeSingle: async () => ({ data: null, error: null }),
+        }),
+      }),
+    }),
+  }
+  const missingProfileRes = await syncNow({ client: missingProfileMock, configured: true, online: true })
+  assert.equal(missingProfileRes.status, 'profile_missing')
+  assert.equal((await listOutbox()).length, 1)
+
   const inactiveMock = makeMockSupabase({ userId: 'user-1', isActive: false })
   const inactiveRes = await syncNow({ client: inactiveMock.client, configured: true, online: true })
   assert.equal(inactiveRes.status, 'inactive_account')
   assert.equal(inactiveRes.synced, 0)
+  assert.equal((await listOutbox()).length, 1)
+
+  // 5. Permission denied (42501 / 403) on profiles blocks sync without deleting local data
+  const permDeniedMock = {
+    ...makeMockSupabase({ userId: 'user-1' }).client,
+    from: () => ({
+      select: () => ({
+        eq: () => ({
+          maybeSingle: async () => ({
+            data: null,
+            error: { code: '42501', message: 'permission denied for table profiles' },
+          }),
+        }),
+      }),
+    }),
+  }
+  const permRes = await syncNow({ client: permDeniedMock, configured: true, online: true })
+  assert.equal(permRes.status, 'permission_denied')
+  assert.equal(permRes.authExpired, false)
+  assert.equal((await listOutbox()).length, 1)
+  assert.equal(isPermissionDeniedError({ code: '42501', message: 'permission denied for table profiles' }), true)
+  assert.equal(isPermissionDeniedError({ status: 403 }), true)
+
+  // 6. Active ASHA profile allows sync of pending records
+  const activeAshaRes = await syncNow({ client: flakyMock.client, configured: true, online: true })
+  assert.equal(activeAshaRes.status, 'ok')
+  assert.equal(activeAshaRes.synced, 1)
+  assert.equal((await listOutbox()).length, 0)
 
   assert.equal(computeBackoffMs(1), 2000)
   assert.equal(isPermanentAuthError({ status: 401 }), true)

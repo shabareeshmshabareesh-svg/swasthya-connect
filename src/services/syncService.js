@@ -7,7 +7,12 @@ import {
   SYNC_ENTITY_ORDER,
   SYNC_REQUESTED_EVENT,
 } from '../db/syncOutbox.js'
-import { reportCloudReachability, verifyCloudConnectivity } from './networkStatus.js'
+import {
+  CONNECTIVITY_EVENT,
+  NETWORK_STATES,
+  reportCloudReachability,
+  verifyCloudConnectivity,
+} from './networkStatus.js'
 import { supabase, isSupabaseConfigured } from '../lib/supabase.js'
 
 const LAST_SYNC_KEY = 'sc_last_sync_at'
@@ -37,12 +42,22 @@ export function isPermanentAuthError(err) {
   const msg = String(err?.message || '').toLowerCase()
   return (
     status === 401 ||
-    status === 403 ||
     status === 'PGRST301' ||
     msg.includes('jwt') ||
     msg.includes('not authenticated') ||
     msg.includes('invalid token') ||
     msg.includes('session_not_found')
+  )
+}
+
+export function isPermissionDeniedError(err) {
+  const status = err?.status || err?.code
+  const msg = String(err?.message || '').toLowerCase()
+  return (
+    status === 403 ||
+    status === '42501' ||
+    msg.includes('permission denied') ||
+    msg.includes('row-level security')
   )
 }
 
@@ -289,30 +304,72 @@ export async function syncNow({
       }
     }
 
-    // Verify account is active in public.profiles before uploading
+    // Verify worker profile exists and is_active === true in public.profiles before uploading
     try {
       const { data: profile, error: profileErr } = await withTimeout(
-        client.from('profiles').select('is_active').eq('id', userId).maybeSingle()
+        client.from('profiles').select('id, is_active').eq('id', userId).maybeSingle()
       )
-      if (profileErr && isNetworkOrTimeoutError(profileErr)) {
-        reportCloudReachability(false)
+      if (profileErr) {
+        if (isNetworkOrTimeoutError(profileErr)) {
+          reportCloudReachability(false)
+          return {
+            status: 'offline',
+            synced: 0,
+            failed: 0,
+            conflicts: 0,
+            authExpired: false,
+            message: 'Cloud unreachable — records stay safely saved on this device.',
+          }
+        }
+        reportCloudReachability(true)
+        if (isPermanentAuthError(profileErr)) {
+          return {
+            status: 'auth_required',
+            synced: 0,
+            failed: 0,
+            conflicts: 0,
+            authExpired: true,
+            message: 'Sign in required.',
+          }
+        }
+        if (isPermissionDeniedError(profileErr)) {
+          return {
+            status: 'permission_denied',
+            synced: 0,
+            failed: 0,
+            conflicts: 0,
+            authExpired: false,
+            message: 'Permission denied while verifying worker profile.',
+          }
+        }
         return {
-          status: 'offline',
+          status: 'permission_denied',
           synced: 0,
           failed: 0,
           conflicts: 0,
           authExpired: false,
-          message: 'Cloud unreachable — records stay safely saved on this device.',
+          message: 'Permission denied while verifying worker profile.',
         }
       }
-      if (profile && profile.is_active === false) {
+      reportCloudReachability(true)
+      if (!profile) {
+        return {
+          status: 'profile_missing',
+          synced: 0,
+          failed: 0,
+          conflicts: 0,
+          authExpired: true,
+          message: 'Worker profile missing. Contact your supervisor.',
+        }
+      }
+      if (profile.is_active !== true) {
         return {
           status: 'inactive_account',
           synced: 0,
           failed: 0,
           conflicts: 0,
           authExpired: true,
-          message: 'Account is inactive. Contact your supervisor before syncing.',
+          message: 'Account inactive — Contact supervisor',
         }
       }
     } catch (err) {
@@ -326,6 +383,14 @@ export async function syncNow({
           authExpired: false,
           message: 'Cloud unreachable — records stay safely saved on this device.',
         }
+      }
+      return {
+        status: 'auth_required',
+        synced: 0,
+        failed: 0,
+        conflicts: 0,
+        authExpired: true,
+        message: 'Sign in required.',
       }
     }
 
@@ -346,7 +411,6 @@ export async function syncNow({
         // Never upload Local Demo Mode records or another user's records
         if (item.createdInDemo) return false
         if (item.ownerUserId && item.ownerUserId !== userId) return false
-        if (!force && item.status === 'auth_required') return false
         if (!force && item.nextRetryAt && new Date(item.nextRetryAt).getTime() > nowMs) {
           return false
         }
@@ -440,6 +504,7 @@ export async function syncNow({
           }
 
           if (isPermanentAuthError(err)) {
+            reportCloudReachability(true)
             authExpired = true
             failed += 1
             await updateOutboxItem({
@@ -556,6 +621,12 @@ export function startAutoSync() {
     scheduleDueRetry()
   }
 
+  const onConnectivityChanged = (e) => {
+    if (e?.detail?.status === NETWORK_STATES.ONLINE) {
+      syncNow().finally(scheduleDueRetry)
+    }
+  }
+
   // Trigger at startup when online
   trigger()
 
@@ -563,6 +634,7 @@ export function startAutoSync() {
   window.addEventListener('focus', trigger)
   window.addEventListener(SYNC_REQUESTED_EVENT, trigger)
   window.addEventListener('sc-sync-updated', onSyncUpdated)
+  window.addEventListener(CONNECTIVITY_EVENT, onConnectivityChanged)
   document.addEventListener('visibilitychange', onVisibility)
 
   const intervalId = window.setInterval(() => {
@@ -577,6 +649,7 @@ export function startAutoSync() {
     window.removeEventListener('focus', trigger)
     window.removeEventListener(SYNC_REQUESTED_EVENT, trigger)
     window.removeEventListener('sc-sync-updated', onSyncUpdated)
+    window.removeEventListener(CONNECTIVITY_EVENT, onConnectivityChanged)
     document.removeEventListener('visibilitychange', onVisibility)
     window.clearInterval(intervalId)
   }

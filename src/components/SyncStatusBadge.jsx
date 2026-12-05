@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { Cloud, CloudOff, RefreshCw, AlertTriangle, Lock } from 'lucide-react'
 import { useAuth } from '../context/AuthContext.jsx'
 import { useLocale } from '../context/LocaleContext.jsx'
-import { useOnline } from './ConnectionStatus.jsx'
+import { useOnline, useNetworkStatus, NETWORK_STATES } from './ConnectionStatus.jsx'
 import { SYNC_UPDATED_EVENT } from '../db/syncOutbox.js'
 import { getSyncSummary, syncNow, SYNC_PROGRESS_EVENT, isSyncInProgress } from '../services/syncService.js'
 
@@ -11,6 +11,7 @@ export default function SyncStatusBadge() {
   const { user, isDemo, isSupabaseConfigured } = useAuth()
   const { t } = useLocale()
   const online = useOnline()
+  const networkStatus = useNetworkStatus()
   const [summary, setSummary] = useState({
     pendingCount: 0,
     errorCount: 0,
@@ -54,6 +55,7 @@ export default function SyncStatusBadge() {
 
   const issueCount = summary.errorCount + summary.conflictCount
   const pending = summary.totalOutbox
+  const accountInactive = Boolean(user && user.isActive === false)
   const authNeeded = summary.authRequiredCount > 0 || (isSupabaseConfigured && !isDemo && !user?.userId)
 
   let badgeClass = 'border-brand-200 bg-brand-50 text-brand-800 hover:bg-brand-100'
@@ -68,10 +70,18 @@ export default function SyncStatusBadge() {
     badgeClass = 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
     Icon = CloudOff
     label = t('sync.demoMode')
-  } else if (!online || !isSupabaseConfigured) {
-    badgeClass = 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100'
+  } else if (accountInactive) {
+    badgeClass = 'border-red-200 bg-red-50 text-red-700 hover:bg-red-100'
+    Icon = Lock
+    label = t('sync.accountInactive')
+  } else if (networkStatus === NETWORK_STATES.OFFLINE) {
+    badgeClass = 'border-red-200 bg-red-50 text-red-700 hover:bg-red-100'
     Icon = CloudOff
     label = pending > 0 ? t('sync.pendingCount', { count: pending }) : t('common.offline')
+  } else if (networkStatus === NETWORK_STATES.CLOUD_UNAVAILABLE || !isSupabaseConfigured) {
+    badgeClass = 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100'
+    Icon = CloudOff
+    label = pending > 0 ? t('sync.pendingCount', { count: pending }) : t('sync.cloudUnavailable')
   } else if (authNeeded) {
     badgeClass = 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100'
     Icon = Lock

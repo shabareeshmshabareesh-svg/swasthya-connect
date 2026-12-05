@@ -56,6 +56,8 @@ const validation = validateSupabaseConfig(rawUrl, rawAnonKey)
 
 export const isSupabaseConfigured = validation.valid
 export const supabaseConfigError = validation.valid ? '' : validation.reason
+export const supabaseUrl = validation.valid ? rawUrl.trim().replace(/\/$/, '') : null
+export const supabaseAnonKey = validation.valid ? rawAnonKey.trim() : null
 
 let supabase = null
 
@@ -63,7 +65,7 @@ if (!validation.valid) {
   console.warn(`Supabase client not initialized (${validation.code}).`)
 } else {
   try {
-    supabase = createClient(rawUrl.trim().replace(/\/$/, ''), rawAnonKey.trim())
+    supabase = createClient(supabaseUrl, supabaseAnonKey)
   } catch {
     console.warn('Supabase client initialization failed.')
     supabase = null
