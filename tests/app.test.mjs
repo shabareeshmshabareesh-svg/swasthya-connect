@@ -82,6 +82,7 @@ const { saveHousehold } = await import('../src/db/households.js')
 const { savePatient } = await import('../src/db/patients.js')
 const { saveVisit, deleteVisit } = await import('../src/db/visits.js')
 const { saveFollowUp } = await import('../src/db/followups.js')
+const { registerWithSupabase } = await import('../src/services/authRegistration.js')
 const {
   NETWORK_STATES,
   getNetworkStatus,
@@ -414,4 +415,94 @@ test('demo data isolation, retry/backoff, auth expiry, and inactive user blockin
   assert.equal(isPermanentAuthError({ status: 401 }), true)
   assert.equal(isNetworkOrTimeoutError({ message: 'Sync request timed out' }), true)
   assert.deepEqual(SYNC_ENTITY_ORDER, ['households', 'patients', 'visits', 'followups'])
+})
+
+test('public registration enforces email verification, never sends role/is_active, and blocks immediate access', async () => {
+  // Localized registration keys exist across all 5 languages
+  for (const lang of ['en', 'kn', 'ml', 'ta', 'te']) {
+    for (const key of [
+      'register.createAccountLink',
+      'register.backToSignIn',
+      'register.title',
+      'register.successVerifyEmail',
+      'register.errorEmailExists',
+      'register.errorInvalidEmail',
+      'register.errorWeakPassword',
+      'register.errorNetwork',
+    ]) {
+      assert.ok(translations[lang]?.[key], `Missing ${key} in ${lang}`)
+    }
+  }
+
+  // Client-side validation checks
+  assert.equal(
+    (await registerWithSupabase(null, { fullName: '', email: 'a@b.com', password: 'Password123!', confirmPassword: 'Password123!' })).code,
+    'MISSING_NAME'
+  )
+  assert.equal(
+    (await registerWithSupabase(null, { fullName: 'Anitha', email: 'bad-email', password: 'Password123!', confirmPassword: 'Password123!' })).code,
+    'INVALID_EMAIL'
+  )
+  assert.equal(
+    (await registerWithSupabase(null, { fullName: 'Anitha', email: 'a@b.com', password: 'short', confirmPassword: 'short' })).code,
+    'WEAK_PASSWORD'
+  )
+  assert.equal(
+    (await registerWithSupabase(null, { fullName: 'Anitha', email: 'a@b.com', password: 'Password123!', confirmPassword: 'Different123!' })).code,
+    'PASSWORD_MISMATCH'
+  )
+
+  // Successful signUp passes ONLY full_name in metadata and signs out if a session is returned
+  let capturedArgs = null
+  let signedOut = false
+  const okClient = {
+    auth: {
+      signUp: async (args) => {
+        capturedArgs = args
+        return {
+          data: { user: { id: 'new-u-1', identities: [{ id: 'id-1' }] }, session: { access_token: 'tok' } },
+          error: null,
+        }
+      },
+      signOut: async () => {
+        signedOut = true
+      },
+    },
+  }
+  const okRes = await registerWithSupabase(okClient, {
+    fullName: 'Anitha Devi',
+    email: 'anitha@example.org',
+    password: 'Password123!',
+    confirmPassword: 'Password123!',
+    emailRedirectTo: 'https://app.example/login',
+  })
+  assert.equal(okRes.ok, true)
+  assert.equal(okRes.code, 'EMAIL_VERIFICATION_REQUIRED')
+  assert.deepEqual(capturedArgs.options.data, { full_name: 'Anitha Devi' })
+  assert.equal('role' in capturedArgs.options.data, false)
+  assert.equal('is_active' in capturedArgs.options.data, false)
+  assert.equal('village_id' in capturedArgs.options.data, false)
+  assert.equal(signedOut, true)
+
+  // Duplicate email (empty identities or error)
+  const dupClient = {
+    auth: {
+      signUp: async () => ({ data: { user: { id: 'u', identities: [] }, session: null }, error: null }),
+    },
+  }
+  assert.equal(
+    (await registerWithSupabase(dupClient, { fullName: 'Anitha', email: 'dup@example.org', password: 'Password123!', confirmPassword: 'Password123!' })).code,
+    'EMAIL_ALREADY_REGISTERED'
+  )
+
+  // Network failure
+  const netClient = {
+    auth: {
+      signUp: async () => { throw new Error('Failed to fetch') },
+    },
+  }
+  assert.equal(
+    (await registerWithSupabase(netClient, { fullName: 'Anitha', email: 'net@example.org', password: 'Password123!', confirmPassword: 'Password123!' })).code,
+    'NETWORK_ERROR'
+  )
 })

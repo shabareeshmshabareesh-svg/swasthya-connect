@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useState } from 'rea
 import { supabase, isSupabaseConfigured, supabaseConfigError } from '../lib/supabase.js'
 import { notifySyncUpdated } from '../db/syncOutbox.js'
 import { isNetworkOrTimeoutError } from '../services/syncService.js'
+import { registerWithSupabase } from '../services/authRegistration.js'
 
 const AuthContext = createContext(null)
 
@@ -221,14 +222,35 @@ export function AuthProvider({ children }) {
         password,
       })
       if (error) {
-        setAuthError(error.message || 'Sign-in failed. Check your email and password.')
-        throw error
+        const rawMsg = String(error.message || '')
+        const friendlyMsg = rawMsg.toLowerCase().includes('email not confirmed')
+          ? 'Please verify your email address before signing in. Check your inbox for the confirmation link.'
+          : rawMsg || 'Sign-in failed. Check your email and password.'
+        setAuthError(friendlyMsg)
+        throw new Error(friendlyMsg)
       }
       await applySupabaseAuthUser(data.user, { throwOnError: true })
       return data.user
     },
     [applySupabaseAuthUser]
   )
+
+  const register = useCallback(async ({ fullName, email, password, confirmPassword }) => {
+    setAuthError('')
+    if (!isSupabaseConfigured || !supabase) {
+      return { ok: false, code: 'CONFIG_INVALID', key: 'login.configInvalid' }
+    }
+    const emailRedirectTo =
+      typeof window !== 'undefined' ? `${window.location.origin}/login` : undefined
+    const res = await registerWithSupabase(supabase, {
+      fullName,
+      email,
+      password,
+      confirmPassword,
+      emailRedirectTo,
+    })
+    return res
+  }, [])
 
   const logout = useCallback(async () => {
     setAuthError('')
@@ -256,6 +278,7 @@ export function AuthProvider({ children }) {
         isOfflineCached: session?.authMode === 'supabase-offline-cache',
         login,
         loginDemo,
+        register,
         logout,
       }}
     >

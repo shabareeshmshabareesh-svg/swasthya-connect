@@ -1,23 +1,45 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { HeartPulse, ShieldCheck, AlertTriangle, Loader2, WifiOff, Globe } from 'lucide-react'
+import {
+  HeartPulse,
+  ShieldCheck,
+  AlertTriangle,
+  CheckCircle2,
+  Loader2,
+  WifiOff,
+  Globe,
+  UserPlus,
+  ArrowLeft,
+} from 'lucide-react'
 import { useAuth, ROLES } from '../context/AuthContext.jsx'
 import { useLocale } from '../context/LocaleContext.jsx'
 import { LANGUAGES } from '../i18n/regions.js'
 
 export default function Login() {
-  const { login, loginDemo, authError, isSupabaseConfigured } = useAuth()
+  const { login, loginDemo, register, authError, isSupabaseConfigured } = useAuth()
   const { locale, updateLocale, t } = useLocale()
   const navigate = useNavigate()
+
+  const [mode, setMode] = useState('signin') // 'signin' | 'signup'
   const [role, setRole] = useState('asha')
+  const [fullName, setFullName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [localError, setLocalError] = useState('')
+  const [successNotice, setSuccessNotice] = useState('')
 
-  const handleSubmit = async (e) => {
+  const switchMode = (nextMode) => {
+    setMode(nextMode)
+    setLocalError('')
+    setSuccessNotice('')
+  }
+
+  const handleSignIn = async (e) => {
     e.preventDefault()
     setLocalError('')
+    setSuccessNotice('')
 
     if (!isSupabaseConfigured) {
       setLocalError(t('login.configInvalid'))
@@ -43,8 +65,39 @@ export default function Login() {
     }
   }
 
+  const handleSignUp = async (e) => {
+    e.preventDefault()
+    setLocalError('')
+    setSuccessNotice('')
+
+    if (!isSupabaseConfigured) {
+      setLocalError(t('login.configInvalid'))
+      return
+    }
+
+    setSubmitting(true)
+    try {
+      const res = await register({
+        fullName,
+        email,
+        password,
+        confirmPassword,
+      })
+      if (!res.ok) {
+        setLocalError(t(res.key))
+        return
+      }
+      setSuccessNotice(t(res.key))
+      setPassword('')
+      setConfirmPassword('')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
   const handleDemoLogin = () => {
     setLocalError('')
+    setSuccessNotice('')
     loginDemo({
       email: email.trim() || `${role}.demo@swasthya.local`,
       role,
@@ -52,7 +105,7 @@ export default function Login() {
     navigate('/dashboard', { replace: true })
   }
 
-  const errorText = localError || authError
+  const errorText = localError || (mode === 'signin' ? authError : '')
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-brand-50 via-white to-slate-100 p-4">
@@ -93,8 +146,12 @@ export default function Login() {
           </p>
         )}
 
-        <h2 className="mb-1 text-lg font-semibold text-slate-900">{t('login.title')}</h2>
-        <p className="mb-4 text-sm text-slate-500">{t('login.subtitle')}</p>
+        <h2 className="mb-1 text-lg font-semibold text-slate-900">
+          {mode === 'signup' ? t('register.title') : t('login.title')}
+        </h2>
+        <p className="mb-4 text-sm text-slate-500">
+          {mode === 'signup' ? t('register.subtitle') : t('login.subtitle')}
+        </p>
 
         {!isSupabaseConfigured && (
           <div
@@ -103,6 +160,16 @@ export default function Login() {
           >
             <AlertTriangle size={15} className="mt-0.5 shrink-0 text-amber-700" aria-hidden />
             <span>{t('login.configInvalid')}</span>
+          </div>
+        )}
+
+        {successNotice && (
+          <div
+            role="status"
+            className="mb-4 flex items-start gap-2 rounded-xl border border-brand-200 bg-brand-50 px-3.5 py-2.5 text-xs text-brand-900"
+          >
+            <CheckCircle2 size={15} className="mt-0.5 shrink-0 text-brand-700" aria-hidden />
+            <span>{successNotice}</span>
           </div>
         )}
 
@@ -116,8 +183,8 @@ export default function Login() {
           </div>
         )}
 
-        {isSupabaseConfigured && (
-          <form onSubmit={handleSubmit} className="space-y-4">
+        {isSupabaseConfigured && mode === 'signin' && (
+          <form onSubmit={handleSignIn} className="space-y-4">
             <div>
               <label className="mb-1.5 block text-sm font-medium text-slate-700">
                 {t('login.email')}
@@ -154,7 +221,98 @@ export default function Login() {
               {submitting ? <Loader2 size={16} className="animate-spin" aria-hidden /> : null}
               <span>{t('login.signInSupabase')}</span>
             </button>
-            <p className="text-[11px] text-slate-500">{t('login.roleHint')}</p>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-[11px] text-slate-500">{t('login.roleHint')}</span>
+              <button
+                type="button"
+                onClick={() => switchMode('signup')}
+                className="inline-flex items-center gap-1 font-semibold text-brand-700 hover:underline"
+              >
+                <UserPlus size={13} aria-hidden />
+                <span>{t('register.createAccountLink')}</span>
+              </button>
+            </div>
+          </form>
+        )}
+
+        {isSupabaseConfigured && mode === 'signup' && (
+          <form onSubmit={handleSignUp} className="space-y-4">
+            <div>
+              <label className="mb-1.5 block text-sm font-medium text-slate-700">
+                {t('register.fullName')}
+              </label>
+              <input
+                type="text"
+                className="input"
+                placeholder="Anitha Devi"
+                value={fullName}
+                onChange={(e) => setFullName(e.target.value)}
+                autoComplete="name"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1.5 block text-sm font-medium text-slate-700">
+                {t('login.email')}
+              </label>
+              <input
+                type="email"
+                className="input"
+                placeholder="asha.worker@example.org"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                autoComplete="email"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1.5 block text-sm font-medium text-slate-700">
+                {t('login.password')}
+              </label>
+              <input
+                type="password"
+                className="input"
+                placeholder="••••••••"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                autoComplete="new-password"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1.5 block text-sm font-medium text-slate-700">
+                {t('register.confirmPassword')}
+              </label>
+              <input
+                type="password"
+                className="input"
+                placeholder="••••••••"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                autoComplete="new-password"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={submitting}
+              className="btn-primary w-full disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {submitting ? <Loader2 size={16} className="animate-spin" aria-hidden /> : null}
+              <span>{t('register.submit')}</span>
+            </button>
+
+            <p className="text-[11px] text-slate-500">{t('register.activationNote')}</p>
+
+            <button
+              type="button"
+              onClick={() => switchMode('signin')}
+              className="inline-flex items-center gap-1 text-xs font-semibold text-brand-700 hover:underline"
+            >
+              <ArrowLeft size={13} aria-hidden />
+              <span>{t('register.backToSignIn')}</span>
+            </button>
           </form>
         )}
 
