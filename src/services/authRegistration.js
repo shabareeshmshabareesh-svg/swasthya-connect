@@ -14,7 +14,7 @@ export function classifyRegistrationError(err) {
   }
 
   if (
-    code === 'validation_failed' && msg.includes('email') ||
+    (code === 'validation_failed' && msg.includes('email')) ||
     code === 'email_address_invalid' ||
     msg.includes('invalid email') ||
     msg.includes('unable to validate email')
@@ -24,7 +24,8 @@ export function classifyRegistrationError(err) {
 
   if (
     code === 'weak_password' ||
-    msg.includes('password') && (msg.includes('weak') || msg.includes('short') || msg.includes('least') || msg.includes('characters'))
+    (msg.includes('password') &&
+      (msg.includes('weak') || msg.includes('short') || msg.includes('least') || msg.includes('characters')))
   ) {
     return { code: 'WEAK_PASSWORD', key: 'register.errorWeakPassword' }
   }
@@ -43,10 +44,44 @@ export function classifyRegistrationError(err) {
 }
 
 /**
+ * Signs in an existing worker via Supabase Auth signInWithPassword().
+ */
+export async function loginWithPassword(client, { email, password }) {
+  const cleanEmail = typeof email === 'string' ? email.trim() : ''
+  if (!cleanEmail || !password) {
+    throw new Error('Enter your registered email and password.')
+  }
+  if (!client?.auth?.signInWithPassword) {
+    throw new Error('Cloud sign-in is unavailable.')
+  }
+
+  const { data, error } = await client.auth.signInWithPassword({
+    email: cleanEmail,
+    password,
+  })
+
+  if (error) {
+    const rawMsg = String(error.message || '')
+    const lower = rawMsg.toLowerCase()
+    if (lower.includes('email not confirmed')) {
+      throw new Error(
+        'Please verify your email address before signing in. Check your inbox for the confirmation link.'
+      )
+    }
+    if (lower.includes('invalid login credentials')) {
+      throw new Error('Invalid email or password. Please check your credentials and try again.')
+    }
+    throw new Error(rawMsg || 'Sign-in failed. Check your email and password.')
+  }
+
+  return data.user
+}
+
+/**
  * Registers a new user via Supabase Auth signUp().
  * Security invariants:
  * - Never sends role, is_active, or village_id (DB trigger sets role='asha', is_active=false, village_id=null).
- * - Requires email verification and never grants an active session immediately.
+ * - Requires email confirmation and never grants an active session immediately.
  */
 export async function registerWithSupabase(
   client,

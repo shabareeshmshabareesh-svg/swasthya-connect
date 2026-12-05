@@ -304,10 +304,10 @@ export async function syncNow({
       }
     }
 
-    // Verify worker profile exists and is_active === true in public.profiles before uploading
+    // Verify worker profile exists, is_active === true, and village is assigned (non-supervisors)
     try {
       const { data: profile, error: profileErr } = await withTimeout(
-        client.from('profiles').select('id, is_active').eq('id', userId).maybeSingle()
+        client.from('profiles').select('id, role, is_active, village_id').eq('id', userId).maybeSingle()
       )
       if (profileErr) {
         if (isNetworkOrTimeoutError(profileErr)) {
@@ -370,6 +370,16 @@ export async function syncNow({
           conflicts: 0,
           authExpired: true,
           message: 'Account inactive — Contact supervisor',
+        }
+      }
+      if (profile.role !== 'supervisor' && !profile.village_id) {
+        return {
+          status: 'unassigned_village',
+          synced: 0,
+          failed: 0,
+          conflicts: 0,
+          authExpired: true,
+          message: 'Account pending administrator village assignment.',
         }
       }
     } catch (err) {

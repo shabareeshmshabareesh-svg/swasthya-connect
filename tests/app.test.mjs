@@ -82,7 +82,10 @@ const { saveHousehold } = await import('../src/db/households.js')
 const { savePatient } = await import('../src/db/patients.js')
 const { saveVisit, deleteVisit } = await import('../src/db/visits.js')
 const { saveFollowUp } = await import('../src/db/followups.js')
-const { registerWithSupabase } = await import('../src/services/authRegistration.js')
+const {
+  loginWithPassword,
+  registerWithSupabase,
+} = await import('../src/services/authRegistration.js')
 const {
   NETWORK_STATES,
   getNetworkStatus,
@@ -108,6 +111,8 @@ function resetStores() {
 
 function makeMockSupabase({
   userId = 'user-1',
+  role = 'asha',
+  villageId = 'village-1',
   isActive = true,
   failUpsertFor = null,
   authErrorOnUpsert = false,
@@ -147,7 +152,10 @@ function makeMockSupabase({
         maybeSingle: async () => {
           if (table === 'profiles') {
             if (probeError) return { data: null, error: probeError }
-            return { data: { id: userId, is_active: isActive }, error: null }
+            return {
+              data: { id: userId, role, village_id: villageId, is_active: isActive },
+              error: null,
+            }
           }
           return { data: null, error: null }
         },
@@ -405,7 +413,18 @@ test('demo data isolation, retry/backoff, auth expiry, and inactive user blockin
   assert.equal(isPermissionDeniedError({ code: '42501', message: 'permission denied for table profiles' }), true)
   assert.equal(isPermissionDeniedError({ status: 403 }), true)
 
-  // 6. Active ASHA profile allows sync of pending records
+  // 6. Unassigned ASHA worker (village_id: null) is blocked; Supervisor without primary village_id is allowed; active ASHA is allowed
+  const unassignedAshaMock = makeMockSupabase({ userId: 'user-1', role: 'asha', villageId: null, isActive: true })
+  const unassignedRes = await syncNow({ client: unassignedAshaMock.client, configured: true, online: true })
+  assert.equal(unassignedRes.status, 'unassigned_village')
+  assert.equal((await listOutbox()).length, 1)
+
+  const supervisorMock = makeMockSupabase({ userId: 'user-1', role: 'supervisor', villageId: null, isActive: true })
+  const supRes = await syncNow({ client: supervisorMock.client, configured: true, online: true })
+  assert.equal(supRes.status, 'ok')
+  assert.equal(supRes.synced, 1)
+
+  await saveHousehold({ headName: 'Active ASHA Family', village: 'V1', address: 'A1', members: 2 })
   const activeAshaRes = await syncNow({ client: flakyMock.client, configured: true, online: true })
   assert.equal(activeAshaRes.status, 'ok')
   assert.equal(activeAshaRes.synced, 1)
@@ -417,10 +436,10 @@ test('demo data isolation, retry/backoff, auth expiry, and inactive user blockin
   assert.deepEqual(SYNC_ENTITY_ORDER, ['households', 'patients', 'visits', 'followups'])
 })
 
-test('public registration enforces email verification, never sends role/is_active, and blocks immediate access', async () => {
-  // Localized registration keys exist across all 5 languages
+test('email/password login and public registration enforce email confirmation, metadata isolation, and clear errors', async () => {
   for (const lang of ['en', 'kn', 'ml', 'ta', 'te']) {
     for (const key of [
+      'login.signInSupabase',
       'register.createAccountLink',
       'register.backToSignIn',
       'register.title',
@@ -434,7 +453,37 @@ test('public registration enforces email verification, never sends role/is_activ
     }
   }
 
-  // Client-side validation checks
+  // Password login tests
+  const pwClient = {
+    auth: {
+      signInWithPassword: async ({ email, password }) => {
+        if (email === 'unconfirmed@example.org') {
+          return { data: null, error: { message: 'Email not confirmed' } }
+        }
+        if (password !== 'CorrectPass123!') {
+          return { data: null, error: { message: 'Invalid login credentials' } }
+        }
+        return { data: { user: { id: 'u-pw-1', email } }, error: null }
+      },
+    },
+  }
+
+  const loggedInUser = await loginWithPassword(pwClient, {
+    email: 'asha@example.org',
+    password: 'CorrectPass123!',
+  })
+  assert.equal(loggedInUser.id, 'u-pw-1')
+
+  await assert.rejects(
+    () => loginWithPassword(pwClient, { email: 'asha@example.org', password: 'WrongPassword' }),
+    /Invalid email or password/
+  )
+  await assert.rejects(
+    () => loginWithPassword(pwClient, { email: 'unconfirmed@example.org', password: 'CorrectPass123!' }),
+    /verify your email address/
+  )
+
+  // Registration validation checks
   assert.equal(
     (await registerWithSupabase(null, { fullName: '', email: 'a@b.com', password: 'Password123!', confirmPassword: 'Password123!' })).code,
     'MISSING_NAME'
@@ -484,7 +533,7 @@ test('public registration enforces email verification, never sends role/is_activ
   assert.equal('village_id' in capturedArgs.options.data, false)
   assert.equal(signedOut, true)
 
-  // Duplicate email (empty identities or error)
+  // Duplicate email & network error
   const dupClient = {
     auth: {
       signUp: async () => ({ data: { user: { id: 'u', identities: [] }, session: null }, error: null }),
@@ -495,7 +544,6 @@ test('public registration enforces email verification, never sends role/is_activ
     'EMAIL_ALREADY_REGISTERED'
   )
 
-  // Network failure
   const netClient = {
     auth: {
       signUp: async () => { throw new Error('Failed to fetch') },

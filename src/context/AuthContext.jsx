@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useState } from 'rea
 import { supabase, isSupabaseConfigured, supabaseConfigError } from '../lib/supabase.js'
 import { notifySyncUpdated } from '../db/syncOutbox.js'
 import { isNetworkOrTimeoutError } from '../services/syncService.js'
-import { registerWithSupabase } from '../services/authRegistration.js'
+import { loginWithPassword, registerWithSupabase } from '../services/authRegistration.js'
 
 const AuthContext = createContext(null)
 
@@ -106,7 +106,18 @@ export function AuthProvider({ children }) {
         await supabase.auth.signOut().catch(() => {})
         writeJsonStorage(CACHED_PROFILE_KEY, null)
         setSession(null)
-        const msg = 'Your account is inactive. Please contact your supervisor or administrator.'
+        const msg =
+          'Your email is verified, but your account is pending administrator approval and activation.'
+        setAuthError(msg)
+        if (throwOnError) throw new Error(msg)
+        return null
+      }
+      if (profile.role !== 'supervisor' && !profile.village_id) {
+        await supabase.auth.signOut().catch(() => {})
+        writeJsonStorage(CACHED_PROFILE_KEY, null)
+        setSession(null)
+        const msg =
+          'Your account is pending administrator village assignment before cloud access is enabled.'
         setAuthError(msg)
         if (throwOnError) throw new Error(msg)
         return null
@@ -217,20 +228,14 @@ export function AuthProvider({ children }) {
         setAuthError(msg)
         throw new Error(msg)
       }
-      const { data, error } = await supabase.auth.signInWithPassword({
-        email: email.trim(),
-        password,
-      })
-      if (error) {
-        const rawMsg = String(error.message || '')
-        const friendlyMsg = rawMsg.toLowerCase().includes('email not confirmed')
-          ? 'Please verify your email address before signing in. Check your inbox for the confirmation link.'
-          : rawMsg || 'Sign-in failed. Check your email and password.'
-        setAuthError(friendlyMsg)
-        throw new Error(friendlyMsg)
+      try {
+        const authUser = await loginWithPassword(supabase, { email, password })
+        await applySupabaseAuthUser(authUser, { throwOnError: true })
+        return authUser
+      } catch (err) {
+        setAuthError(err?.message || 'Sign-in failed.')
+        throw err
       }
-      await applySupabaseAuthUser(data.user, { throwOnError: true })
-      return data.user
     },
     [applySupabaseAuthUser]
   )
@@ -242,14 +247,13 @@ export function AuthProvider({ children }) {
     }
     const emailRedirectTo =
       typeof window !== 'undefined' ? `${window.location.origin}/login` : undefined
-    const res = await registerWithSupabase(supabase, {
+    return registerWithSupabase(supabase, {
       fullName,
       email,
       password,
       confirmPassword,
       emailRedirectTo,
     })
-    return res
   }, [])
 
   const logout = useCallback(async () => {

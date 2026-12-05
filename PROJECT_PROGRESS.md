@@ -1,75 +1,47 @@
-# Project Progress
+# Project Progress — Swasthya Connect
 
-## Current state: Milestone 6 complete (PWA & Offline Support)
+## Current State
+Core offline-first PWA, IndexedDB persistence, voice-assisted field registration, multilingual UI, Supabase email/password authentication + registration, and dependency-ordered cloud sync are implemented in code and verified with automated mocked tests and production builds.
 
-## Completed features
-**Milestone 1**
-- Login page (role, email, password) with temporary local session (not real auth)
-- Protected routes, role-based dashboards (`supervisor` -> supervisor dashboard, others -> ASHA dashboard)
-- ASHA dashboard, supervisor dashboard, responsive sidebar/top bar, working Logout
-- Real online/offline badge; static "Sync not set up yet" badge (no sync exists)
+---
 
-**Milestone 2**
-- IndexedDB wrapper (`src/db/index.js`), no dependencies
-- Households module (`/households`): list, search (name/village/phone), add, edit, delete with inline confirm, validation, empty state, storage-error message
-- "Load sample households" button in the empty state adds 6 synthetic records
-- ASHA dashboard "Total households" now reads the real count from IndexedDB; other stats are still synthetic
-- Each saved household has `pendingSync: true` so the later sync milestone knows what to upload
+## 1. Implemented and Tested (Automated Unit/Integration Tests + Production Build)
+- **Supabase Configuration & Auth Validation (`src/lib/supabase.js`, `src/services/authRegistration.js`)**
+  - Strict root-URL validation (`https://<project-ref>.supabase.co`, rejecting paths such as `/rest/v1/`) before initializing the Supabase client.
+  - `loginWithPassword()` (`signInWithPassword`) with clear invalid-credential and unconfirmed-email handling.
+  - `registerWithSupabase()` (`signUp`) validating full name, email format, >= 8-character password, and confirmation; passes only `full_name` in metadata; signs out immediately if a session is returned; detects duplicate emails and network failures.
+- **3-State Connectivity & Recovery (`src/services/networkStatus.js`, `src/components/ConnectionStatus.jsx`)**
+  - Singleton listener/timer management (`online`, `offline`, `focus`, `visibilitychange`, 30s periodic checks, exponential backoff on failure).
+  - `/auth/v1/health` probe treating HTTP `401`/`403`/RLS responses as server-reachable and timeouts/`5xx`/network failures as `cloud_unavailable`.
+- **Atomic IndexedDB & Sync Outbox (`src/db/index.js`, `src/db/syncOutbox.js`, `src/db/*.js`)**
+  - `DB_VERSION = 5` with `households`, `patients`, `visits`, `followups`, and `syncOutbox` stores.
+  - Single-transaction `saveWithOutbox` and `deleteWithOutbox`, coalesced outbox keys (`entityType:localId`), stable local IDs, and `ownerUserId` / `createdInDemo` tagging.
+- **Dependency-Ordered Sync Engine (`src/services/syncService.js`)**
+  - Uploads in order `households -> patients -> visits -> followups`, resolving parent `remoteId`s and upserting with `onConflict: 'created_by,local_id'`.
+  - Enforces `public.profiles` existence, `is_active === true`, and non-supervisor `village_id` assignment before syncing.
+  - Handles `401` auth expiry, `403`/`42501` permission errors, `updated_at` conflict detection, exponential backoff, due-retry scheduling, and demo/cross-user isolation.
+- **Multilingual UI & Swasthya AI Guidance (`src/i18n/translations.js`, `src/i18n/swasthyaAiTranslations.js`)**
+  - Full translations verified for `en`, `kn`, `ml`, `ta`, `te` with honest `tcy` English fallback on Login, Sync UI, and Swasthya AI 6-step guide & diagnostics.
 
-**Milestone 3**
-- IndexedDB upgraded to `DB_VERSION = 2` with `patients` object store (`householdId` index)
-- Patient data access (`src/db/patients.js`): list, count, save, delete, synthetic sample seeding linked to existing households
-- Patients module (`/patients`): overview (total + health category breakdown), listing, search (patient/household), add/edit modal (`PatientForm`), delete confirmation dialog, missing-household handling
-- ASHA dashboard "Registered patients" reads the real count from IndexedDB
+## 2. Implemented in Code — Not Live-Tested Against Hosted Supabase / Interactive Browser
+- **Live Supabase Auth & Email Confirmation**: Live sign-up, confirmation email delivery, admin activation (`is_active = true`, `village_id` assignment), and live `signInWithPassword` in a browser.
+- **Live Cloud Round-Trip Sync**: End-to-end browser testing of creating households/patients/visits/follow-ups offline, reloading in Chrome/Edge PWA mode, reconnecting Wi-Fi, and inspecting live rows in Supabase PostgreSQL (blocked earlier by `.env.local` URL path and not executed interactively in a browser).
+- **Supabase SQL Migrations `001`–`005`**:
+  - `001_initial_schema.sql` through `004_profile_protection.sql` and `005_grant_authenticated_table_privileges.sql` are authored and reviewed; `005` must be applied in Supabase SQL Editor if `authenticated` lacks table-level `GRANT` privileges.
+- **Voice-First Registration & CRUD Pages**:
+  - `HouseholdVoiceForm`, `ConversationalVoiceEntry`, `Households`, `Patients`, `Visits`, `FollowUps`, and `/sync` (`SyncPage`, `SyncStatusBadge`) compile and build cleanly, but require interactive browser testing for Web Speech API microphone behavior.
+- **Cloud AI Edge Functions (`visit-extract` / Swasthya Sahayak / Swasthya Mitra)**:
+  - Frontend diagnostics and Edge Function invocation exist; live cloud AI responses require deploying the Edge Functions and setting server-side AI provider secrets in Supabase.
 
-**Milestone 4**
-- IndexedDB upgraded to `DB_VERSION = 3` with `visits` object store (`patientId`, `householdId`, `visitDate`, `status` indexes) and `getById` helper
-- Visit data access (`src/db/visits.js`): `listVisits`, `getVisitById`, `countVisits`, `getRecentVisits`, `saveVisit`, `deleteVisit`, `seedSampleVisits` (linked to existing patients and households, `pendingSync: true`)
-- Visit Management module (`/visits`): total visits summary, recent visits card, search (patient/household), status filter, visit history table, add/edit modal (`VisitForm`), delete confirmation dialog, empty states (including missing-patient guard)
-- ASHA dashboard "Total visits" reads the real count from IndexedDB and displays a "Recent visits" section
+## 3. Partially Implemented / Placeholder
+- **Supervisor Dashboard & Routes (`src/pages/SupervisorDashboard.jsx`, `/workers`, `/reports`)**:
+  - `SupervisorDashboard.jsx` currently displays synthetic figures from `src/data/sampleData.js` rather than live Supabase/IndexedDB queries.
+  - `/workers` and `/reports` routes currently render `src/pages/Placeholder.jsx`.
+- **Conflict Resolution UI (`src/pages/SyncPage.jsx`, `src/services/syncService.js`)**:
+  - Server-vs-local `updated_at` conflicts are detected and surfaced with a *"Keep Local & Overwrite"* action; field-by-field diffing / 3-way merge is not implemented.
 
-**Milestone 5**
-- IndexedDB upgraded to `DB_VERSION = 4` with `followups` object store (`patientId`, `householdId`, `visitId`, `scheduledDate`, `status` indexes)
-- Follow-up data access (`src/db/followups.js`): `listFollowUps`, `getFollowUpById`, `saveFollowUp`, `deleteFollowUp`, `countFollowUps`, `getUpcomingFollowUps`, `getOverdueFollowUps`, `getFollowUpsByPatient`, `seedSampleFollowUps` (with automatic overdue resolution that never marks `Completed` or `Cancelled` as overdue, and `pendingSync: true`)
-- Follow-up Management module (`/follow-ups`): total, pending, overdue, and completed summary cards, upcoming follow-ups section, search (patient/household), status filter, follow-up table, add/edit modal (`FollowUpForm` with optional visit linking and duplicate active visit-link guard), delete confirmation dialog, empty states
-- ASHA dashboard "Pending follow-ups" stat and "Follow-ups overview" (overdue & upcoming) read real IndexedDB records
-
-**Milestone 6**
-- Web App Manifest (`public/manifest.webmanifest`) with name `Swasthya Connect`, short name `Swasthya`, `standalone` display, healthcare green theme (`#0b3326`), surface background (`#f4f6f5`), and PNG/SVG icons (`public/icons/icon-192.png`, `icon-512.png`, `icon.svg`)
-- Service Worker (`public/sw.js`) + build-time `precache-manifest.json` plugin in `vite.config.js`: caches app shell & static `/assets/*`, handles offline navigation fallback to `/index.html`, cleans up outdated caches via `CACHE_VERSION`, and never caches patient/household data in Cache Storage
-- Safe SW registration (`src/pwa/registerSW.js`) in production builds
-- Install prompt experience (`src/components/InstallAppButton.jsx`) in `AppLayout`: detects standalone mode, handles `beforeinstallprompt` & `appinstalled`, and remembers dismissal in `localStorage`
-- Enhanced `ConnectionStatus` (`src/components/ConnectionStatus.jsx`) with `role="status"` and connectivity tooltip
-
-## Files
-- Config: `package.json`, `vite.config.js`, `tailwind.config.js`, `postcss.config.js`, `index.html`, `.gitignore`
-- `public/`: `manifest.webmanifest`, `sw.js`, `icons/icon-192.png`, `icons/icon-512.png`, `icons/icon.svg`
-- `src/main.jsx`, `src/App.jsx`, `src/index.css`
-- `src/pwa/registerSW.js`
-- `src/context/AuthContext.jsx`, `src/data/sampleData.js` (synthetic)
-- `src/db/index.js` (IndexedDB helpers), `src/db/households.js`, `src/db/patients.js`, `src/db/visits.js`, `src/db/followups.js`
-- `src/components/`: StatCard, Sidebar, ConnectionStatus, InstallAppButton, Modal, HouseholdForm, PatientForm, VisitForm, FollowUpForm
-- `src/layouts/AppLayout.jsx`
-- `src/pages/`: Login, AshaDashboard, SupervisorDashboard, Households, Patients, Visits, FollowUps, Placeholder
-
-## Dependencies
-react, react-dom, react-router-dom, lucide-react; dev: vite, @vitejs/plugin-react, tailwindcss@3, postcss, autoprefixer
-
-## Architecture
-SPA. UI components call data-access modules in `src/db/`, which use the IndexedDB helpers. Pages never touch IndexedDB directly. New stores: add to `onupgradeneeded` in `src/db/index.js` and bump `DB_VERSION`. Supabase will later be added as a sync layer reading `pendingSync` records, without changing the page components.
-
-## Pending features
-Real offline sync (Supabase auth/backend), Workers and Reports pages, Settings.
-
-## Known limitations
-- Auth is a placeholder, not secure
-- Offline data lives only in this browser; clearing site data deletes it
-- Service Worker and PWA installation require HTTPS or `localhost` (and production build via `npm run build` + `npm run preview`)
-- Not covered by automated tests; verified by build only (manual browser check by the developer)
-
-## Commands
-`npm install` · `npm run dev` · `npm run build` · `npm run preview`
-(Windows PowerShell: if scripts are blocked, run `Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned` once.)
-
-## Exact next task
-Milestone 7: Supabase integration & offline synchronization (pending user direction).
+## 4. Planned / Not Implemented
+- Client-side at-rest encryption of IndexedDB records.
+- Client-side or database audit log table for clinical record changes.
+- Real-data Supervisor analytics, worker management (`/workers`), and reporting (`/reports`) pages.
+- Automated Playwright/browser E2E test suite (current automated tests in `tests/app.test.mjs` use in-memory IndexedDB and mocked Supabase clients).
